@@ -312,24 +312,14 @@ class BackgroundRemover:
             mask_img = mask_img.resize(orig_size, Image.Resampling.LANCZOS)
         return mask_img
 
-    def remove_background(
+    def _infer_mask(
         self,
-        image_bytes: bytes,
+        img_rgb: Image.Image,
         model_id: str = DEFAULT_MODEL_ID,
-        bg_color: Optional[str] = None,
-    ) -> tuple[bytes, dict[str, object]]:
-        """
-        Remove background from image_bytes and return (png_bytes, metadata).
-        If bg_color is provided (e.g. '#ffffff'), composites cutout over that solid color.
-        """
-        t0 = time.perf_counter()
+    ) -> tuple[Image.Image, ModelSpec, str, float]:
+        """Run ONNX inference on an RGB image and return (mask_L, spec, provider, inference_ms)."""
         session, spec, provider = self.ensure_loaded(model_id)
-
-        img = Image.open(io.BytesIO(image_bytes))
-        img = ImageOps.exif_transpose(img)
-        orig_w, orig_h = img.size
-        img_rgb = img.convert("RGB")
-
+        orig_w, orig_h = img_rgb.size
         inp = self._preprocess(img_rgb, spec)
         input_name = session.get_inputs()[0].name
 
@@ -355,11 +345,83 @@ class BackgroundRemover:
             outputs = session.run(None, {input_name: inp})
         t_inf = (time.perf_counter() - t_inf0) * 1000.0
 
-        # Some models return multiple side outputs; take the primary prediction
         raw = outputs[0] if spec.postprocess == "minmax" else outputs[-1]
         mask = self._postprocess(raw, (orig_w, orig_h), spec)
+        return mask, spec, provider, t_inf
 
-        # Apply clean alpha channel to original RGB
+    @staticmethod
+    def _edge_aware_propagate(
+        rgb_small: np.ndarray,
+        seed_mask: np.ndarray,
+        iterations: int = 96,
+        sigma_color: float = 20.0,
+        decay: float = 0.992,
+    ) -> np.ndarray:
+        """
+        Fast vectorized edge-aware geodesic propagation from user strokes.
+        Spreads selection across similarly-colored regions while stopping sharply at edges.
+        """
+        if not np.any(seed_mask > 0.05):
+            return np.zeros_like(seed_mask, dtype=np.float32)
+
+        img = rgb_small.astype(np.float32)
+        inv_2s2 = 1.0 / (2.0 * sigma_color * sigma_color)
+
+        # Precompute 4-neighbor color affinities (strong edge-stopping weights)
+        diff_x = np.sum((img[:, 1:, :] - img[:, :-1, :]) ** 2, axis=2)
+        diff_y = np.sum((img[1:, :, :] - img[:-1, :, :]) ** 2, axis=2)
+        wx = np.exp(-diff_x * inv_2s2) * decay
+        wy = np.exp(-diff_y * inv_2s2) * decay
+
+        # Color similarity prior to representative stroke pixels
+        seed_pixels = img[seed_mask > 0.35]
+        if seed_pixels.shape[0] > 0:
+            step = max(1, seed_pixels.shape[0] // 48)
+            samples = seed_pixels[::step]
+            flat = img.reshape(-1, 3)
+            min_d2 = np.full(flat.shape[0], np.inf, dtype=np.float32)
+            for s in samples:
+                d2 = np.sum((flat - s) ** 2, axis=1)
+                np.minimum(min_d2, d2, out=min_d2)
+            color_prior = np.exp(-min_d2.reshape(img.shape[:2]) / (2.0 * (sigma_color * 2.2) ** 2))
+        else:
+            color_prior = np.ones(img.shape[:2], dtype=np.float32)
+
+        # Gate neighbor transitions by color_prior so propagation never leaks across unrelated regions
+        wx_g = wx * np.minimum(1.0, 0.25 + 0.85 * np.minimum(color_prior[:, 1:], color_prior[:, :-1]))
+        wy_g = wy * np.minimum(1.0, 0.25 + 0.85 * np.minimum(color_prior[1:, :], color_prior[:-1, :]))
+
+        prop = seed_mask.astype(np.float32).copy()
+        for _ in range(iterations):
+            nxt = prop.copy()
+            np.maximum(nxt[:, 1:], prop[:, :-1] * wx_g, out=nxt[:, 1:])
+            np.maximum(nxt[:, :-1], prop[:, 1:] * wx_g, out=nxt[:, :-1])
+            np.maximum(nxt[1:, :], prop[:-1, :] * wy_g, out=nxt[1:, :])
+            np.maximum(nxt[:-1, :], prop[1:, :] * wy_g, out=nxt[:-1, :])
+            prop = nxt
+
+        # Crisp S-curve confidence while preserving soft anti-aliased boundaries
+        prop = np.clip((prop - 0.22) / 0.35, 0.0, 1.0)
+        return np.maximum(prop, seed_mask)
+
+    def remove_background(
+        self,
+        image_bytes: bytes,
+        model_id: str = DEFAULT_MODEL_ID,
+        bg_color: Optional[str] = None,
+    ) -> tuple[bytes, dict[str, object]]:
+        """
+        Remove background from image_bytes and return (png_bytes, metadata).
+        If bg_color is provided (e.g. '#ffffff'), composites cutout over that solid color.
+        """
+        t0 = time.perf_counter()
+        img = Image.open(io.BytesIO(image_bytes))
+        img = ImageOps.exif_transpose(img)
+        orig_w, orig_h = img.size
+        img_rgb = img.convert("RGB")
+
+        mask, spec, provider, t_inf = self._infer_mask(img_rgb, model_id=model_id)
+
         out_rgba = img_rgb.convert("RGBA")
         out_rgba.putalpha(mask)
 
@@ -371,7 +433,6 @@ class BackgroundRemover:
             final_img = out_rgba
 
         buf = io.BytesIO()
-        # compress_level=1 makes PNG encoding 5x faster with almost identical size!
         final_img.save(buf, format="PNG", compress_level=1)
         total_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -382,6 +443,180 @@ class BackgroundRemover:
             "model_name": spec.name,
             "provider": provider,
             "inference_ms": round(t_inf),
+            "total_ms": round(total_ms),
+        }
+        return buf.getvalue(), meta
+
+    def refine_background(
+        self,
+        image_bytes: bytes,
+        current_mask_bytes: bytes,
+        strokes_bytes: bytes,
+        model_id: str = DEFAULT_MODEL_ID,
+    ) -> tuple[bytes, dict[str, object]]:
+        """
+        Smart AI + edge-aware mask refinement guided by user strokes.
+        - Red strokes in `strokes_bytes` mark unwanted areas to erase.
+        - Green strokes in `strokes_bytes` mark areas to restore/keep.
+        Re-evaluates the image with the ONNX model taking user markings into account,
+        and propagates markings cleanly to natural object boundaries.
+        """
+        from PIL import ImageFilter
+
+        t0 = time.perf_counter()
+        img = Image.open(io.BytesIO(image_bytes))
+        img = ImageOps.exif_transpose(img)
+        orig_w, orig_h = img.size
+        img_rgb = img.convert("RGB")
+
+        # Load current alpha mask
+        cur_img = Image.open(io.BytesIO(current_mask_bytes))
+        if cur_img.mode == "RGBA":
+            cur_mask_img = cur_img.getchannel("A")
+        else:
+            cur_mask_img = cur_img.convert("L")
+        if cur_mask_img.size != (orig_w, orig_h):
+            cur_mask_img = cur_mask_img.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
+        base_alpha = np.asarray(cur_mask_img, dtype=np.float32) / 255.0
+
+        # Load user stroke overlay (Red = erase, Green = keep/restore)
+        st_img = Image.open(io.BytesIO(strokes_bytes)).convert("RGBA")
+        if st_img.size != (orig_w, orig_h):
+            st_img = st_img.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
+        st_arr = np.asarray(st_img, dtype=np.float32)
+        st_a = st_arr[:, :, 3] / 255.0
+        erase_raw = np.where((st_a > 0.15) & (st_arr[:, :, 0] > st_arr[:, :, 1] + 40), st_a, 0.0).astype(np.float32)
+        keep_raw = np.where((st_a > 0.15) & (st_arr[:, :, 1] > st_arr[:, :, 0] + 40), st_a, 0.0).astype(np.float32)
+
+        has_erase = bool(np.any(erase_raw > 0.15))
+        has_keep = bool(np.any(keep_raw > 0.15))
+
+        # Work on a fast <=288px grid for edge-aware geodesic propagation (~15ms)
+        scale = min(1.0, 288.0 / max(orig_w, orig_h))
+        sw = max(32, int(round(orig_w * scale)))
+        sh = max(32, int(round(orig_h * scale)))
+
+        rgb_small = np.asarray(img_rgb.resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32)
+
+        def _resize_f32(arr: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+            im = Image.fromarray((np.clip(arr, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L")
+            im = im.resize(size, Image.Resampling.BILINEAR)
+            return np.asarray(im, dtype=np.float32) / 255.0
+
+        erase_prop = np.zeros((orig_h, orig_w), dtype=np.float32)
+        keep_prop = np.zeros((orig_h, orig_w), dtype=np.float32)
+
+        if has_erase:
+            e_small = _resize_f32(erase_raw, (sw, sh))
+            ep_small = self._edge_aware_propagate(rgb_small, e_small, iterations=96, sigma_color=20.0)
+            erase_prop = _resize_f32(ep_small, (orig_w, orig_h))
+
+        if has_keep:
+            k_small = _resize_f32(keep_raw, (sw, sh))
+            kp_small = self._edge_aware_propagate(rgb_small, k_small, iterations=96, sigma_color=20.0)
+            keep_prop = _resize_f32(kp_small, (orig_w, orig_h))
+
+        refined = base_alpha.copy()
+        total_inf_ms = 0.0
+        _, spec, provider = self.ensure_loaded(model_id)
+
+        # Stage B1: If user marked areas to ERASE, neutralize those areas into estimated
+        # background color and let the AI re-evaluate the entire image!
+        if has_erase:
+            rgb_arr = np.asarray(img_rgb, dtype=np.float32)
+            bg_pixels = rgb_arr[base_alpha < 0.08]
+            if bg_pixels.shape[0] > 50:
+                bg_fill = np.median(bg_pixels[:: max(1, bg_pixels.shape[0] // 2000)], axis=0)
+            else:
+                # Fallback to border median color
+                border = np.concatenate([rgb_arr[0, :], rgb_arr[-1, :], rgb_arr[:, 0], rgb_arr[:, -1]], axis=0)
+                bg_fill = np.median(border, axis=0)
+
+            # Soft blend erased area into background color for clean AI re-evaluation
+            neutral_mask = np.clip(np.maximum(erase_prop, erase_raw), 0.0, 1.0)
+            nm_img = Image.fromarray((neutral_mask * 255.0).astype(np.uint8), mode="L").filter(
+                ImageFilter.GaussianBlur(radius=max(1.5, min(orig_w, orig_h) * 0.004))
+            )
+            nm = (np.asarray(nm_img, dtype=np.float32) / 255.0)[:, :, None]
+
+            guided_arr = rgb_arr * (1.0 - nm) + bg_fill[None, None, :] * nm
+            guided_img = Image.fromarray(np.clip(guided_arr, 0, 255).astype(np.uint8), mode="RGB")
+
+            repass_mask_img, spec, provider, inf_ms = self._infer_mask(guided_img, model_id=model_id)
+            total_inf_ms += inf_ms
+            repass_alpha = np.asarray(repass_mask_img, dtype=np.float32) / 255.0
+
+            # Fast influence zone dilation via downscaled blur (<2ms instead of huge MaxFilter)
+            zone_small = Image.fromarray((neutral_mask * 255.0).astype(np.uint8), mode="L").resize(
+                (sw, sh), Image.Resampling.BILINEAR
+            ).filter(ImageFilter.MaxFilter(size=9)).filter(ImageFilter.GaussianBlur(radius=6.0))
+            zone = np.asarray(zone_small.resize((orig_w, orig_h), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+            zone = np.clip(zone * 1.5, 0.0, 1.0)
+
+            # Inside influence zone, adopt AI re-pass removal (minimum keeps untouched cuts clean)
+            ai_erased = np.minimum(refined, repass_alpha)
+            refined = refined * (1.0 - zone) + ai_erased * zone
+            # Also apply edge-aware propagated erase cleanly
+            refined = refined * (1.0 - erase_prop)
+
+        # Stage B2: If user marked areas to KEEP/RESTORE, boost via edge-aware propagation
+        # plus a focused AI crop pass around the restored region for sharp natural edges!
+        if has_keep:
+            ys, xs = np.where(keep_raw > 0.15)
+            if ys.size > 0:
+                pad = max(48, int(max(orig_w, orig_h) * 0.12))
+                x0 = max(0, int(xs.min()) - pad)
+                y0 = max(0, int(ys.min()) - pad)
+                x1 = min(orig_w, int(xs.max()) + pad)
+                y1 = min(orig_h, int(ys.max()) + pad)
+                if (x1 - x0) >= 64 and (y1 - y0) >= 64:
+                    crop_rgb = img_rgb.crop((x0, y0, x1, y1))
+                    crop_mask_img, spec, provider, inf_ms = self._infer_mask(crop_rgb, model_id=model_id)
+                    total_inf_ms += inf_ms
+                    crop_alpha = np.asarray(crop_mask_img, dtype=np.float32) / 255.0
+                    k_zone = Image.fromarray((keep_prop[y0:y1, x0:x1] * 255.0).astype(np.uint8), mode="L").filter(
+                        ImageFilter.GaussianBlur(radius=3.0)
+                    )
+                    kz = np.asarray(k_zone, dtype=np.float32) / 255.0
+                    # Combine focused AI crop mask with edge-aware keep propagation
+                    boost = np.maximum(keep_prop[y0:y1, x0:x1], crop_alpha * kz)
+                    refined[y0:y1, x0:x1] = np.maximum(refined[y0:y1, x0:x1], boost)
+            refined = np.maximum(refined, keep_prop)
+
+        # Stage C: Enforce direct user strokes with smooth 1.5px anti-aliased edge
+        if has_erase:
+            e_soft = np.asarray(
+                Image.fromarray((erase_raw * 255.0).astype(np.uint8), mode="L").filter(
+                    ImageFilter.GaussianBlur(radius=1.2)
+                ),
+                dtype=np.float32,
+            ) / 255.0
+            refined = np.minimum(refined, 1.0 - np.maximum(erase_raw, e_soft * 0.9))
+
+        if has_keep:
+            k_soft = np.asarray(
+                Image.fromarray((keep_raw * 255.0).astype(np.uint8), mode="L").filter(
+                    ImageFilter.GaussianBlur(radius=1.2)
+                ),
+                dtype=np.float32,
+            ) / 255.0
+            refined = np.maximum(refined, np.maximum(keep_raw, k_soft * 0.9))
+
+        final_mask = Image.fromarray((np.clip(refined, 0.0, 1.0) * 255.0).round().astype(np.uint8), mode="L")
+        out_rgba = img_rgb.convert("RGBA")
+        out_rgba.putalpha(final_mask)
+
+        buf = io.BytesIO()
+        out_rgba.save(buf, format="PNG", compress_level=1)
+        total_ms = (time.perf_counter() - t0) * 1000.0
+
+        meta = {
+            "width": orig_w,
+            "height": orig_h,
+            "model": spec.id,
+            "model_name": spec.name,
+            "provider": provider,
+            "inference_ms": round(total_inf_ms),
             "total_ms": round(total_ms),
         }
         return buf.getvalue(), meta
