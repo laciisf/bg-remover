@@ -15,8 +15,11 @@ A minimal, ultra-fast desktop background remover powered by local ONNX AI models
   - **View Recent Clipboard** button — reads **Windows 11 Clipboard History** directly and displays thumbnails of all your recently copied images so you can click one and remove its background in one click.
   - **Click to Browse** or **Drag & Drop** anywhere on the window.
 - **Fast & Accurate AI** — Uses **RMBG 1.4** by default (~70–170 ms per image on GPU) with optional switches to **IS-Net**, **BiRefNet Lite** (extra hair/fine-edge precision), or **Silueta** (lightweight 43 MB model for fast CPU use). Models download automatically on first use.
-- **True Transparent Copy** — **Copy PNG** (`Ctrl + C`) writes both transparent `PNG` and `CF_DIB` formats to the Windows clipboard, keeping full transparency when pasting into Figma, Discord, Photoshop, Canva, PowerPoint, or Slack.
-- **Interactive Preview** — Before/After split slider, hold `Space` to peek at the original, and preview background swatches (checkerboard, dark, white, chroma green, custom color).
+- **Interactive Brush & Smart AI Refinement** — Mark unwanted objects in **red** (Erase) or missed details in **green** (Restore) and click **AI Re-analyze** (`Enter`) so the engine propagates your selection to natural object edges and re-evaluates the cutout with AI (~200–350 ms). Switch to **Direct Brush** for real-time manual pixel erasing/restoring with adjustable size, softness, Undo (`Ctrl + Z`), Redo (`Ctrl + Y`), and Reset.
+- **WYSIWYG Background Styling** — Keep cutouts transparent or apply curated **Solid Colors** (with hex picker) and **Linear Gradients** (custom colors + rotatable angles) with adjustable **Padding** — exported directly into downloads and clipboard copies.
+- **Instant Resize & Export** — Resize live by exact `Width × Height` (with aspect-ratio lock), quick scale chips (`25%`–`100%`), social/icon presets (`512²`, `1080²`, `1080p`, `OG 1200`), one-click **Auto-Trim** to crop empty transparent borders, and export as **PNG**, **WEBP**, or **JPG**.
+- **True Transparent Copy** — **Copy** (`Ctrl + C`) writes both transparent `PNG` and `CF_DIB` formats to the Windows clipboard, keeping full transparency when pasting into Figma, Discord, Photoshop, Canva, PowerPoint, or Slack.
+- **Interactive Preview** — Before/After split slider and hold `Space` to peek at the original image.
 
 ---
 
@@ -66,12 +69,16 @@ python app.py
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl + V` | Paste image from clipboard & remove background |
-| `Ctrl + C` | Copy transparent PNG to clipboard |
-| `Ctrl + S` | Download transparent PNG |
+| `Ctrl + C` | Copy exported PNG to clipboard |
+| `Ctrl + S` | Download image (chosen size, background & format) |
 | `Ctrl + O` | Browse for an image file |
 | `H` | Open Windows 11 Recent Clipboard History |
+| `E` / `R` | Toggle Erase / Restore brush tool |
+| `[` / `]` | Decrease / increase brush size |
+| `Enter` | Run **AI Re-analyze** on Smart AI brush markings |
+| `Ctrl + Z` / `Ctrl + Y` | Undo / Redo mask edits |
 | Hold `Space` | Peek original image |
-| `Esc` | Close modal |
+| `Esc` | Close modal or exit brush tool |
 
 ---
 
