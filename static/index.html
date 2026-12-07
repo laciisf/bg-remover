@@ -1,0 +1,1548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SnapCut — Fast Background Remover</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%236366f1'/%3E%3Cstop offset='100%25' stop-color='%23a855f7'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M9 9h6v6H9zm8 8h6v6h-6z' fill='white' fill-opacity='.92'/%3E%3Cpath d='M17 9h6v6h-6zM9 17h6v6H9z' fill='white' fill-opacity='.35'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #13161f;
+      --surface-2: #1a1f2c;
+      --surface-hover: #222838;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f3f5f9;
+      --text-dim: #94a0b8;
+      --text-muted: #64708a;
+      --accent: #6366f1;
+      --accent-2: #8b5cf6;
+      --accent-glow: rgba(99, 102, 241, 0.28);
+      --success: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --radius: 14px;
+      --radius-sm: 10px;
+      --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      --font: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      background-image:
+        radial-gradient(900px 450px at 50% -10%, rgba(99, 102, 241, 0.13), transparent 70%),
+        radial-gradient(600px 350px at 90% 100%, rgba(139, 92, 246, 0.08), transparent 70%);
+    }
+
+    /* Header */
+    header {
+      height: 56px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      background: rgba(11, 13, 18, 0.78);
+      backdrop-filter: blur(14px);
+      flex-shrink: 0;
+      z-index: 20;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 650;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 14px var(--accent-glow);
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      color: var(--text-dim);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--warn);
+      flex-shrink: 0;
+    }
+    .status-dot.ready { background: var(--success); box-shadow: 0 0 8px rgba(34, 197, 94, 0.65); }
+    .status-dot.error { background: var(--danger); }
+    .status-dot.pulse { animation: pulse 1.2s infinite ease-in-out; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 0.4; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1.1); }
+    }
+
+    .model-select {
+      appearance: none;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 6px 28px 6px 11px;
+      font-size: 12.5px;
+      font-family: inherit;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 0.15s, background 0.15s;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a0b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 9px center;
+    }
+    .model-select:hover, .model-select:focus {
+      border-color: var(--border-strong);
+      background-color: var(--surface-2);
+    }
+
+    /* Main area */
+    main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      position: relative;
+      padding: 20px;
+    }
+
+    /* Drop / Empty State */
+    .empty-state {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 22px;
+      max-width: 720px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .dropzone {
+      width: 100%;
+      min-height: 310px;
+      padding: 40px 28px;
+      border-radius: 20px;
+      border: 1.5px dashed rgba(255, 255, 255, 0.16);
+      background: linear-gradient(180deg, rgba(26, 31, 44, 0.55), rgba(19, 22, 31, 0.65));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 14px;
+      cursor: pointer;
+      transition: border-color 0.18s, background 0.18s, transform 0.18s, box-shadow 0.18s;
+    }
+
+    .dropzone:hover {
+      border-color: rgba(99, 102, 241, 0.65);
+      background: linear-gradient(180deg, rgba(99, 102, 241, 0.08), rgba(19, 22, 31, 0.75));
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+    }
+
+    .dropzone-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 16px;
+      background: rgba(99, 102, 241, 0.14);
+      border: 1px solid rgba(99, 102, 241, 0.3);
+      display: grid;
+      place-items: center;
+      color: #a5b4fc;
+      margin-bottom: 4px;
+    }
+
+    .dropzone h1 {
+      font-size: 21px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+    }
+
+    .dropzone p {
+      font-size: 13.5px;
+      color: var(--text-dim);
+      max-width: 440px;
+      line-height: 1.5;
+    }
+
+    kbd {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 6px;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 6px;
+      vertical-align: middle;
+    }
+
+    .quick-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 11px;
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 550;
+      color: var(--text);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s, box-shadow 0.15s;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn:active:not(:disabled) { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      border-color: rgba(255, 255, 255, 0.16);
+      box-shadow: 0 6px 20px var(--accent-glow);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.09);
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 8px 26px rgba(99, 102, 241, 0.4);
+    }
+
+    .btn-sm {
+      height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+      border-radius: 9px;
+    }
+
+    .btn-icon {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border-radius: 9px;
+    }
+
+    /* Download / Progress banner */
+    .download-bar {
+      width: 100%;
+      max-width: 460px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 15px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .download-bar.visible { display: flex; }
+    .download-bar-top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--text-dim);
+    }
+    .progress-track {
+      height: 5px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transition: width 0.2s ease;
+    }
+
+    /* Workspace / Result View */
+    .workspace {
+      flex: 1;
+      display: none;
+      flex-direction: column;
+      min-height: 0;
+      gap: 14px;
+    }
+    .workspace.visible { display: flex; }
+
+    .stage {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      background-color: #141720;
+    }
+
+    .stage.bg-checker {
+      background-image:
+        linear-gradient(45deg, #1b1f2b 25%, transparent 25%),
+        linear-gradient(-45deg, #1b1f2b 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #1b1f2b 75%),
+        linear-gradient(-45deg, transparent 75%, #1b1f2b 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+      background-color: #13161f;
+    }
+    .stage.bg-dark { background: #0c0e14; }
+    .stage.bg-white { background: #ffffff; }
+    .stage.bg-green { background: #00b140; }
+
+    .image-frame {
+      position: relative;
+      max-width: calc(100% - 36px);
+      max-height: calc(100% - 36px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .image-frame img {
+      display: block;
+      max-width: 100%;
+      max-height: calc(100vh - 200px);
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      border-radius: 6px;
+      pointer-events: none;
+    }
+
+    .orig-overlay {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      border-radius: 6px;
+      pointer-events: none;
+      clip-path: inset(0 100% 0 0);
+    }
+    .orig-overlay img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+
+    .compare-line {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 2px;
+      background: rgba(255, 255, 255, 0.9);
+      box-shadow: 0 0 12px rgba(0, 0, 0, 0.6);
+      pointer-events: none;
+      display: none;
+      z-index: 6;
+    }
+    .compare-handle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: rgba(15, 18, 26, 0.9);
+      border: 2px solid #fff;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    }
+    .stage.comparing { cursor: ew-resize; }
+    .stage.comparing .compare-line { display: block; }
+
+    .meta-badge {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 550;
+      color: var(--text);
+      background: rgba(11, 13, 18, 0.76);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(10px);
+      z-index: 8;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .meta-badge .fast-tag {
+      color: #86efac;
+      font-weight: 650;
+    }
+
+    /* Processing overlay */
+    .processing-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(11, 13, 18, 0.58);
+      backdrop-filter: blur(4px);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      z-index: 15;
+    }
+    .processing-overlay.visible { display: flex; }
+
+    .spinner {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.14);
+      border-top-color: #a5b4fc;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Bottom Dock */
+    .dock {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .dock-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .swatches {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+    }
+
+    .swatch {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      border: 1.5px solid rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+      transition: transform 0.12s, border-color 0.12s;
+      position: relative;
+      overflow: hidden;
+    }
+    .swatch:hover { transform: scale(1.1); }
+    .swatch.active {
+      border-color: #a5b4fc;
+      box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.5);
+    }
+    .swatch.checker {
+      background-image:
+        linear-gradient(45deg, #475569 25%, transparent 25%),
+        linear-gradient(-45deg, #475569 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #475569 75%),
+        linear-gradient(-45deg, transparent 75%, #475569 75%);
+      background-size: 10px 10px;
+      background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+      background-color: #1e293b;
+    }
+    .swatch input[type="color"] {
+      opacity: 0;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+
+    .btn.active-toggle {
+      background: rgba(99, 102, 241, 0.22);
+      border-color: rgba(129, 140, 248, 0.6);
+      color: #c7d2fe;
+    }
+
+    /* Full-window drag overlay */
+    .drag-overlay {
+      position: fixed;
+      inset: 14px;
+      border-radius: 22px;
+      border: 2px dashed #818cf8;
+      background: rgba(11, 13, 18, 0.84);
+      backdrop-filter: blur(8px);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      z-index: 100;
+      pointer-events: none;
+    }
+    .drag-overlay.visible { display: flex; }
+    .drag-overlay h2 { font-size: 20px; color: #e0e7ff; }
+    .drag-overlay p { font-size: 13.5px; color: var(--text-dim); }
+
+    /* Recent Clipboard Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 7, 11, 0.72);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 60;
+    }
+    .modal-backdrop.visible { display: flex; }
+
+    .modal {
+      width: 100%;
+      max-width: 780px;
+      max-height: 82vh;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      animation: modalIn 0.16s ease-out;
+    }
+
+    @keyframes modalIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .modal-header {
+      padding: 15px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .modal-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 15px;
+      font-weight: 650;
+    }
+
+    .count-pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 99px;
+      background: rgba(99, 102, 241, 0.18);
+      color: #c7d2fe;
+    }
+
+    .modal-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .history-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+      gap: 12px;
+    }
+
+    .history-card {
+      position: relative;
+      border-radius: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.14s, border-color 0.14s, box-shadow 0.14s;
+    }
+    .history-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(129, 140, 248, 0.75);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .history-thumb-wrap {
+      aspect-ratio: 4 / 3;
+      background-image:
+        linear-gradient(45deg, #1b1f2b 25%, transparent 25%),
+        linear-gradient(-45deg, #1b1f2b 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #1b1f2b 75%),
+        linear-gradient(-45deg, transparent 75%, #1b1f2b 75%);
+      background-size: 12px 12px;
+      background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+      background-color: #13161f;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      position: relative;
+    }
+    .history-thumb-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      padding: 6px;
+    }
+
+    .history-hover-badge {
+      position: absolute;
+      inset: 0;
+      background: rgba(99, 102, 241, 0.22);
+      display: grid;
+      place-items: center;
+      opacity: 0;
+      transition: opacity 0.14s;
+    }
+    .history-hover-badge span {
+      padding: 6px 12px;
+      border-radius: 99px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(15, 18, 28, 0.92);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+    }
+    .history-card:hover .history-hover-badge { opacity: 1; }
+
+    .history-meta {
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-dim);
+      border-top: 1px solid var(--border);
+    }
+
+    .history-empty {
+      padding: 44px 20px;
+      text-align: center;
+      color: var(--text-dim);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .history-empty h3 { font-size: 15px; color: var(--text); }
+    .history-empty p { font-size: 13px; max-width: 400px; line-height: 1.5; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 550;
+      background: rgba(20, 24, 34, 0.96);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s, transform 0.18s;
+      z-index: 120;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .toast.visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .toast.success { border-color: rgba(34, 197, 94, 0.45); }
+    .toast.error { border-color: rgba(239, 68, 68, 0.5); color: #fecaca; }
+
+    input[type="file"] { display: none; }
+
+    @media (max-width: 700px) {
+      main { padding: 12px; }
+      .dock { justify-content: center; }
+      .status-text-long { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+          <rect x="3" y="3" width="8" height="8" rx="1.5" fill="white"/>
+          <rect x="13" y="13" width="8" height="8" rx="1.5" fill="white"/>
+          <rect x="13" y="3" width="8" height="8" rx="1.5" fill="white" fill-opacity="0.35"/>
+          <rect x="3" y="13" width="8" height="8" rx="1.5" fill="white" fill-opacity="0.35"/>
+        </svg>
+      </div>
+      <span>SnapCut</span>
+    </div>
+
+    <div class="header-right">
+      <div class="status-pill" id="statusPill" title="AI engine status">
+        <span class="status-dot pulse" id="statusDot"></span>
+        <span id="statusText">Starting...</span>
+      </div>
+
+      <select class="model-select" id="modelSelect" title="Select AI model">
+        <option value="rmbg-1.4">RMBG 1.4 · Fast</option>
+        <option value="isnet-general">IS-Net · Sharp</option>
+        <option value="birefnet-lite">BiRefNet Lite · Ultra</option>
+        <option value="silueta">Silueta · Mini</option>
+      </select>
+    </div>
+  </header>
+
+  <main>
+    <!-- Empty / Upload State -->
+    <section class="empty-state" id="emptyState">
+      <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Choose or drop an image">
+        <div class="dropzone-icon">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3"/>
+            <circle cx="8.5" cy="8.5" r="1.5"/>
+            <path d="m21 15-5-5L5 21"/>
+          </svg>
+        </div>
+        <h1>Drop an image, click to browse, or press <kbd>Ctrl</kbd> + <kbd>V</kbd></h1>
+        <p>Instant local AI background removal. Nothing leaves your computer.</p>
+      </div>
+
+      <div class="quick-actions">
+        <button class="btn" id="btnBrowseEmpty" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          Browse Image
+        </button>
+
+        <button class="btn btn-primary" id="btnPasteEmpty" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+            <rect x="8" y="2" width="8" height="4" rx="1"/>
+          </svg>
+          Paste from Clipboard
+        </button>
+
+        <button class="btn" id="btnHistoryEmpty" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M12 7v5l4 2"/>
+          </svg>
+          View Recent Clipboard
+        </button>
+      </div>
+
+      <div class="download-bar" id="downloadBar">
+        <div class="download-bar-top">
+          <span id="downloadMsg">Preparing AI model...</span>
+          <span id="downloadPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="downloadFill"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Workspace / Result State -->
+    <section class="workspace" id="workspace">
+      <div class="stage bg-checker" id="stage">
+        <div class="meta-badge" id="metaBadge" style="display:none">
+          <span class="fast-tag" id="metaSpeed"></span>
+          <span id="metaDims"></span>
+        </div>
+
+        <div class="image-frame" id="imageFrame">
+          <img id="resultImg" alt="Background removed preview" />
+          <div class="orig-overlay" id="origOverlay">
+            <img id="origImg" alt="Original image" />
+          </div>
+          <div class="compare-line" id="compareLine">
+            <div class="compare-handle">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m9 18-6-6 6-6"/>
+                <path d="m15 6 6 6-6 6"/>
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="processing-overlay" id="processingOverlay">
+          <div class="spinner"></div>
+          <div id="processingText" style="font-size:13.5px;color:#e2e8f0;font-weight:550">Removing background...</div>
+        </div>
+      </div>
+
+      <div class="dock">
+        <div class="dock-group">
+          <button class="btn btn-sm" id="btnBrowseDock" type="button" title="Browse image (Ctrl+O)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            Browse
+          </button>
+
+          <button class="btn btn-sm" id="btnPasteDock" type="button" title="Paste from clipboard (Ctrl+V)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+              <rect x="8" y="2" width="8" height="4" rx="1"/>
+            </svg>
+            Paste
+          </button>
+
+          <button class="btn btn-sm" id="btnHistoryDock" type="button" title="View Windows 11 Recent Clipboard (H)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+              <path d="M12 7v5l4 2"/>
+            </svg>
+            Recent
+          </button>
+        </div>
+
+        <div class="dock-group">
+          <div class="swatches" title="Preview background">
+            <button class="swatch checker active" data-bg="checker" title="Transparent (checkerboard)"></button>
+            <button class="swatch" data-bg="dark" style="background:#0c0e14" title="Dark preview"></button>
+            <button class="swatch" data-bg="white" style="background:#ffffff" title="White preview"></button>
+            <button class="swatch" data-bg="green" style="background:#00b140" title="Chroma green preview"></button>
+            <label class="swatch" id="customColorSwatch" style="background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red)" title="Custom color">
+              <input type="color" id="customColorInput" value="#3b82f6" />
+            </label>
+          </div>
+
+          <button class="btn btn-sm" id="btnCompare" type="button" title="Toggle before/after slider (hold Space to peek original)">
+            Compare
+          </button>
+        </div>
+
+        <div class="dock-group">
+          <button class="btn btn-sm" id="btnCopy" type="button" title="Copy transparent PNG to clipboard (Ctrl+C)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="9" width="13" height="13" rx="2"/>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+            Copy PNG
+          </button>
+
+          <button class="btn btn-sm btn-primary" id="btnDownload" type="button" title="Save transparent PNG (Ctrl+S)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Download
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Hidden file input -->
+  <input type="file" id="fileInput" accept="image/*" />
+
+  <!-- Drag & Drop Overlay -->
+  <div class="drag-overlay" id="dragOverlay">
+    <h2>Drop image anywhere</h2>
+    <p>Background will be removed instantly</p>
+  </div>
+
+  <!-- Windows 11 Recent Clipboard Modal -->
+  <div class="modal-backdrop" id="historyModal" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <div class="modal-title" id="historyTitle">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#a5b4fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+            <rect x="8" y="2" width="8" height="4" rx="1"/>
+          </svg>
+          <span>Recent Clipboard</span>
+          <span class="count-pill" id="historyCount" style="display:none">0</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn btn-sm" id="btnWinV" type="button" title="Open native Windows 11 Win + V clipboard overlay">Win + V</button>
+          <button class="btn btn-sm" id="btnRefreshHistory" type="button">Refresh</button>
+          <button class="btn btn-icon" id="btnCloseHistory" type="button" aria-label="Close">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body" id="historyBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    const state = {
+      sourceBlob: null,
+      sourceFilename: "image.png",
+      sourceUrl: null,
+      resultBlob: null,
+      resultUrl: null,
+      isProcessing: false,
+      comparing: false,
+      compareRatio: 0.5,
+      peekingOriginal: false,
+      isWindows: true,
+      dragCounter: 0,
+      toastTimer: null,
+    };
+
+    // -----------------------------------------------------------------------
+    // Toast notifications
+    // -----------------------------------------------------------------------
+    function showToast(msg, type = "") {
+      const el = $("toast");
+      el.textContent = msg;
+      el.className = "toast visible" + (type ? " " + type : "");
+      clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => el.classList.remove("visible"), 2400);
+    }
+
+    // -----------------------------------------------------------------------
+    // Engine status polling
+    // -----------------------------------------------------------------------
+    let statusTimer = null;
+    async function pollStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+        state.isWindows = !!data.is_windows;
+        if (!state.isWindows) $("btnWinV").style.display = "none";
+
+        const dot = $("statusDot");
+        const txt = $("statusText");
+        const dlBar = $("downloadBar");
+
+        if (data.state === "ready") {
+          dot.className = "status-dot ready";
+          const prov = (data.provider || "").includes("Dml")
+            ? "GPU · DirectML"
+            : (data.provider || "").includes("CUDA")
+            ? "GPU · CUDA"
+            : (data.provider || "").includes("CoreML")
+            ? "GPU · CoreML"
+            : "CPU";
+          txt.textContent = `Ready · ${prov}`;
+          dlBar.classList.remove("visible");
+          return; // Stop fast polling once ready
+        } else if (data.state === "downloading") {
+          dot.className = "status-dot pulse";
+          txt.textContent = `Downloading ${Math.round(data.progress || 0)}%`;
+          dlBar.classList.add("visible");
+          $("downloadMsg").textContent = data.message || "Downloading model...";
+          $("downloadPct").textContent = `${Math.round(data.progress || 0)}%`;
+          $("downloadFill").style.width = `${data.progress || 0}%`;
+        } else if (data.state === "loading") {
+          dot.className = "status-dot pulse";
+          txt.textContent = "Loading model...";
+          dlBar.classList.add("visible");
+          $("downloadMsg").textContent = data.message || "Loading model into memory...";
+          $("downloadPct").textContent = "100%";
+          $("downloadFill").style.width = "100%";
+        } else if (data.state === "error") {
+          dot.className = "status-dot error";
+          txt.textContent = "Model error";
+          dlBar.classList.remove("visible");
+          return;
+        } else {
+          dot.className = "status-dot pulse";
+          txt.textContent = "Initializing...";
+        }
+      } catch {
+        // Server still booting
+      }
+      statusTimer = setTimeout(pollStatus, 500);
+    }
+
+    // -----------------------------------------------------------------------
+    // Core image processing
+    // -----------------------------------------------------------------------
+    async function processImageBlob(blob, filename = "image.png") {
+      if (!blob) return;
+      state.sourceBlob = blob;
+      state.sourceFilename = filename;
+
+      if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
+      state.sourceUrl = URL.createObjectURL(blob);
+
+      $("emptyState").style.display = "none";
+      $("workspace").classList.add("visible");
+
+      $("origImg").src = state.sourceUrl;
+      if (!$("resultImg").src || !state.resultUrl) {
+        $("resultImg").src = state.sourceUrl;
+      }
+
+      await runRemoval();
+    }
+
+    async function runRemoval() {
+      if (!state.sourceBlob || state.isProcessing) return;
+      state.isProcessing = true;
+      $("processingOverlay").classList.add("visible");
+      $("processingText").textContent = "Removing background...";
+      $("btnCopy").disabled = true;
+      $("btnDownload").disabled = true;
+
+      const model = $("modelSelect").value;
+      const form = new FormData();
+      form.append("file", state.sourceBlob, state.sourceFilename);
+      form.append("model", model);
+
+      // Start status polling in case the chosen model needs a first-time download
+      clearTimeout(statusTimer);
+      pollStatus();
+
+      try {
+        const res = await fetch("/api/remove", { method: "POST", body: form });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: "Processing failed" }));
+          throw new Error(err.detail || "Processing failed");
+        }
+
+        const totalMs = res.headers.get("X-Total-Ms");
+        const infMs = res.headers.get("X-Inference-Ms");
+        const width = res.headers.get("X-Width");
+        const height = res.headers.get("X-Height");
+        const outBlob = await res.blob();
+
+        if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
+        state.resultBlob = outBlob;
+        state.resultUrl = URL.createObjectURL(outBlob);
+        $("resultImg").src = state.resultUrl;
+
+        const badge = $("metaBadge");
+        if (totalMs) {
+          $("metaSpeed").textContent = `${totalMs} ms` + (infMs ? ` (AI ${infMs} ms)` : "");
+          $("metaDims").textContent = width && height ? `· ${width}×${height}` : "";
+          badge.style.display = "flex";
+        }
+        updateCompareVisual();
+      } catch (err) {
+        showToast(err.message || "Background removal failed", "error");
+      } finally {
+        state.isProcessing = false;
+        $("processingOverlay").classList.remove("visible");
+        $("btnCopy").disabled = !state.resultBlob;
+        $("btnDownload").disabled = !state.resultBlob;
+        clearTimeout(statusTimer);
+        pollStatus();
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Input methods: Browse, Paste, Drag & Drop, Recent Clipboard
+    // -----------------------------------------------------------------------
+    function openFileDialog() {
+      $("fileInput").value = "";
+      $("fileInput").click();
+    }
+
+    $("fileInput").addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) processImageBlob(file, file.name);
+    });
+
+    async function pasteFromClipboard() {
+      // Use native backend clipboard first (no browser permission prompt, supports copied files!)
+      try {
+        const res = await fetch("/api/clipboard/paste", { method: "POST" });
+        if (res.ok) {
+          const filename = res.headers.get("X-Filename") || "clipboard.png";
+          const blob = await res.blob();
+          await processImageBlob(blob, filename);
+          return;
+        }
+      } catch {
+        // Fallback to browser clipboard API below
+      }
+
+      if (navigator.clipboard && navigator.clipboard.read) {
+        try {
+          const items = await navigator.clipboard.read();
+          for (const item of items) {
+            const imgType = item.types.find((t) => t.startsWith("image/"));
+            if (imgType) {
+              const blob = await item.getType(imgType);
+              await processImageBlob(blob, "clipboard.png");
+              return;
+            }
+          }
+        } catch {
+          // Denied or empty
+        }
+      }
+
+      showToast("No image on clipboard — copy an image first", "error");
+    }
+
+    // Global Ctrl+V paste handler
+    window.addEventListener("paste", async (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (items) {
+        for (const item of items) {
+          if (item.type && item.type.startsWith("image/")) {
+            e.preventDefault();
+            const file = item.getAsFile();
+            if (file) {
+              closeHistoryModal();
+              await processImageBlob(file, file.name || "pasted.png");
+              return;
+            }
+          }
+        }
+      }
+      // Fallback to native Windows clipboard (e.g. if user copied an image file in File Explorer!)
+      e.preventDefault();
+      closeHistoryModal();
+      await pasteFromClipboard();
+    });
+
+    // Global Drag & Drop
+    window.addEventListener("dragenter", (e) => {
+      e.preventDefault();
+      state.dragCounter++;
+      $("dragOverlay").classList.add("visible");
+    });
+    window.addEventListener("dragleave", (e) => {
+      e.preventDefault();
+      state.dragCounter = Math.max(0, state.dragCounter - 1);
+      if (state.dragCounter === 0) $("dragOverlay").classList.remove("visible");
+    });
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+      state.dragCounter = 0;
+      $("dragOverlay").classList.remove("visible");
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file && file.type.startsWith("image/")) {
+        closeHistoryModal();
+        processImageBlob(file, file.name);
+      } else if (file) {
+        showToast("Please drop an image file (PNG, JPG, WebP, etc.)", "error");
+      }
+    });
+
+    // -----------------------------------------------------------------------
+    // Windows 11 Recent Clipboard History Modal
+    // -----------------------------------------------------------------------
+    async function openHistoryModal() {
+      $("historyModal").classList.add("visible");
+      await loadClipboardHistory();
+    }
+
+    function closeHistoryModal() {
+      $("historyModal").classList.remove("visible");
+    }
+
+    async function loadClipboardHistory() {
+      const body = $("historyBody");
+      const countEl = $("historyCount");
+      countEl.style.display = "none";
+      body.innerHTML = `
+        <div class="history-empty">
+          <div class="spinner"></div>
+          <p>Loading Windows 11 clipboard history...</p>
+        </div>`;
+
+      try {
+        const res = await fetch("/api/clipboard/history");
+        const data = await res.json();
+
+        if (!data.supported) {
+          body.innerHTML = `
+            <div class="history-empty">
+              <h3>System clipboard history unavailable</h3>
+              <p>${data.message || "Recent clipboard history requires Windows 10/11."}</p>
+            </div>`;
+          return;
+        }
+
+        if (!data.enabled) {
+          body.innerHTML = `
+            <div class="history-empty">
+              <h3>Windows Clipboard History is turned off</h3>
+              <p>Turn on Clipboard History in Windows Settings (or press <kbd>Win</kbd> + <kbd>V</kbd>) so SnapCut can show your recent copied images.</p>
+              <div style="display:flex;gap:10px;margin-top:6px">
+                <button class="btn btn-primary btn-sm" id="btnOpenWinSettings" type="button">Open Clipboard Settings</button>
+                <button class="btn btn-sm" id="btnRetryHistory" type="button">Check Again</button>
+              </div>
+            </div>`;
+          $("btnOpenWinSettings").onclick = async () => {
+            await fetch("/api/clipboard/open-settings", { method: "POST" });
+          };
+          $("btnRetryHistory").onclick = loadClipboardHistory;
+          return;
+        }
+
+        if (data.access_denied) {
+          body.innerHTML = `
+            <div class="history-empty">
+              <h3>Windows Clipboard History</h3>
+              <p>${data.message}</p>
+              <button class="btn btn-primary btn-sm" id="btnOpenWinVInline" type="button">Open Win + V</button>
+            </div>`;
+          $("btnOpenWinVInline").onclick = async () => {
+            closeHistoryModal();
+            await fetch("/api/clipboard/win-v", { method: "POST" });
+          };
+          return;
+        }
+
+        const items = data.items || [];
+        countEl.textContent = `${items.length} image${items.length === 1 ? "" : "s"}`;
+        countEl.style.display = "inline-flex";
+
+        if (items.length === 0) {
+          body.innerHTML = `
+            <div class="history-empty">
+              <h3>No recent images in clipboard</h3>
+              <p>Copy any image or take a screenshot with <kbd>Win</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd>, then hit Refresh.</p>
+            </div>`;
+          return;
+        }
+
+        const grid = document.createElement("div");
+        grid.className = "history-grid";
+
+        for (const item of items) {
+          const card = document.createElement("div");
+          card.className = "history-card";
+          card.innerHTML = `
+            <div class="history-thumb-wrap">
+              <img src="${item.thumb}" alt="Clipboard image" loading="lazy" />
+              <div class="history-hover-badge"><span>Remove BG</span></div>
+            </div>
+            <div class="history-meta">
+              <span>${item.width}×${item.height}</span>
+              <span>${item.relative_time || item.clock || ""}</span>
+            </div>`;
+          card.addEventListener("click", () => selectHistoryItem(item));
+          grid.appendChild(card);
+        }
+
+        body.innerHTML = "";
+        body.appendChild(grid);
+      } catch {
+        body.innerHTML = `
+          <div class="history-empty">
+            <h3>Could not load clipboard history</h3>
+            <p>Make sure the local server is running and try again.</p>
+          </div>`;
+      }
+    }
+
+    async function selectHistoryItem(item) {
+      closeHistoryModal();
+      try {
+        const res = await fetch(`/api/clipboard/history/${encodeURIComponent(item.id)}`);
+        if (!res.ok) throw new Error("Item no longer available");
+        const filename = res.headers.get("X-Filename") || item.filename || "clipboard.png";
+        const blob = await res.blob();
+        await processImageBlob(blob, filename);
+      } catch (err) {
+        showToast(err.message || "Failed to load clipboard item", "error");
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Copy & Download result
+    // -----------------------------------------------------------------------
+    async function copyResultToClipboard() {
+      if (!state.resultBlob) return;
+
+      // On Windows, copy via backend so BOTH "PNG" (with full alpha) & CF_DIB are set!
+      if (state.isWindows) {
+        try {
+          const form = new FormData();
+          form.append("file", state.resultBlob, "cutout.png");
+          const res = await fetch("/api/clipboard/copy", { method: "POST", body: form });
+          if (res.ok) {
+            showToast("Transparent PNG copied to clipboard!", "success");
+            return;
+          }
+        } catch {
+          // Fallback to browser clipboard API
+        }
+      }
+
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({ "image/png": state.resultBlob }),
+        ]);
+        showToast("Copied to clipboard!", "success");
+      } catch {
+        showToast("Could not copy to clipboard", "error");
+      }
+    }
+
+    function downloadResult() {
+      if (!state.resultBlob) return;
+      const base = (state.sourceFilename || "image").replace(/\.[^.]+$/, "");
+      const a = document.createElement("a");
+      a.href = state.resultUrl;
+      a.download = `${base}-nobg.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(`Saved ${base}-nobg.png`, "success");
+    }
+
+    // -----------------------------------------------------------------------
+    // Compare slider & Peek original
+    // -----------------------------------------------------------------------
+    function updateCompareVisual() {
+      const overlay = $("origOverlay");
+      const line = $("compareLine");
+      const stage = $("stage");
+
+      if (state.peekingOriginal) {
+        overlay.style.clipPath = "inset(0 0% 0 0)";
+        stage.classList.remove("comparing");
+        return;
+      }
+
+      if (state.comparing) {
+        stage.classList.add("comparing");
+        const pct = Math.max(0, Math.min(100, state.compareRatio * 100));
+        overlay.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+        line.style.left = `${pct}%`;
+      } else {
+        stage.classList.remove("comparing");
+        overlay.style.clipPath = "inset(0 100% 0 0)";
+      }
+    }
+
+    let draggingCompare = false;
+    function setCompareFromEvent(e) {
+      const rect = $("imageFrame").getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      state.compareRatio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      updateCompareVisual();
+    }
+
+    $("stage").addEventListener("pointerdown", (e) => {
+      if (!state.comparing) return;
+      draggingCompare = true;
+      setCompareFromEvent(e);
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (draggingCompare) setCompareFromEvent(e);
+    });
+    window.addEventListener("pointerup", () => { draggingCompare = false; });
+
+    // -----------------------------------------------------------------------
+    // Background swatches
+    // -----------------------------------------------------------------------
+    document.querySelectorAll(".swatch[data-bg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
+        btn.classList.add("active");
+        const stage = $("stage");
+        stage.className = "stage bg-" + btn.dataset.bg + (state.comparing ? " comparing" : "");
+        stage.style.background = "";
+      });
+    });
+
+    $("customColorInput").addEventListener("input", (e) => {
+      document.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
+      $("customColorSwatch").classList.add("active");
+      const stage = $("stage");
+      stage.className = "stage" + (state.comparing ? " comparing" : "");
+      stage.style.background = e.target.value;
+    });
+
+    // -----------------------------------------------------------------------
+    // Button wiring & Keyboard shortcuts
+    // -----------------------------------------------------------------------
+    $("dropzone").addEventListener("click", openFileDialog);
+    $("dropzone").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openFileDialog();
+      }
+    });
+
+    $("btnBrowseEmpty").addEventListener("click", openFileDialog);
+    $("btnBrowseDock").addEventListener("click", openFileDialog);
+
+    $("btnPasteEmpty").addEventListener("click", pasteFromClipboard);
+    $("btnPasteDock").addEventListener("click", pasteFromClipboard);
+
+    $("btnHistoryEmpty").addEventListener("click", openHistoryModal);
+    $("btnHistoryDock").addEventListener("click", openHistoryModal);
+    $("btnWinV").addEventListener("click", async () => {
+      closeHistoryModal();
+      await fetch("/api/clipboard/win-v", { method: "POST" });
+    });
+    $("btnRefreshHistory").addEventListener("click", loadClipboardHistory);
+    $("btnCloseHistory").addEventListener("click", closeHistoryModal);
+    $("historyModal").addEventListener("click", (e) => {
+      if (e.target === $("historyModal")) closeHistoryModal();
+    });
+
+    $("btnCopy").addEventListener("click", copyResultToClipboard);
+    $("btnDownload").addEventListener("click", downloadResult);
+
+    $("btnCompare").addEventListener("click", () => {
+      state.comparing = !state.comparing;
+      $("btnCompare").classList.toggle("active-toggle", state.comparing);
+      updateCompareVisual();
+    });
+
+    $("modelSelect").addEventListener("change", () => {
+      const model = $("modelSelect").value;
+      if (state.sourceBlob) {
+        runRemoval();
+      } else {
+        const form = new FormData();
+        form.append("model", model);
+        fetch("/api/warmup", { method: "POST", body: form });
+        clearTimeout(statusTimer);
+        pollStatus();
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeHistoryModal();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        openFileDialog();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && state.resultBlob) {
+        e.preventDefault();
+        downloadResult();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && state.resultBlob) {
+        const sel = window.getSelection();
+        if (!sel || !sel.toString()) {
+          e.preventDefault();
+          copyResultToClipboard();
+        }
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "h") {
+        if ($("historyModal").classList.contains("visible")) closeHistoryModal();
+        else openHistoryModal();
+        return;
+      }
+      if (e.code === "Space" && state.resultBlob && !$("historyModal").classList.contains("visible")) {
+        if (document.activeElement.tagName !== "BUTTON" && document.activeElement.tagName !== "SELECT") {
+          e.preventDefault();
+          if (!state.peekingOriginal) {
+            state.peekingOriginal = true;
+            updateCompareVisual();
+          }
+        }
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "Space" && state.peekingOriginal) {
+        state.peekingOriginal = false;
+        updateCompareVisual();
+      }
+    });
+
+    // Boot
+    pollStatus();
+  </script>
+</body>
+</html>
