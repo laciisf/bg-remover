@@ -49,6 +49,25 @@ const state = {
   initialMaskData: null,
   undoStack: [],
   redoStack: [],
+
+  // Background styling (WYSIWYG — applied to preview AND export)
+  bgType: "none",        // "none" | "solid" | "gradient"
+  bgColor: "#ffffff",
+  gradFrom: "#6366f1",
+  gradTo: "#a855f7",
+  gradAngle: 135,
+  paddingPct: 0,
+
+  // Instant Resize & Export
+  outW: 0,
+  outH: 0,
+  aspectLocked: true,
+  autoTrim: false,
+  trimBounds: null,      // { x, y, w, h } cached tight alpha bounding box
+  exportFormat: "png",   // "png" | "webp" | "jpeg"
+
+  // Cached layout transform between native cutoutCanvas and displayCanvas
+  layout: { srcX: 0, srcY: 0, srcW: 1, srcH: 1, dstX: 0, dstY: 0, dstW: 1, dstH: 1 },
 };
 
 // ---------------------------------------------------------------------------
@@ -168,29 +187,162 @@ function rebuildCutout() {
   cutoutCtx.globalCompositeOperation = "source-over";
 }
 
+function computeTrimBounds() {
+  if (!state.imgW || !state.imgH) return { x: 0, y: 0, w: 1, h: 1 };
+  const data = maskCtx.getImageData(0, 0, state.imgW, state.imgH).data;
+  const w = state.imgW;
+  const h = state.imgH;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (data[rowOff + x * 4 + 3] > 12) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) {
+    return { x: 0, y: 0, w, h };
+  }
+  return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+}
+
+function getActiveSourceRect() {
+  if (state.autoTrim) {
+    if (!state.trimBounds) state.trimBounds = computeTrimBounds();
+    return state.trimBounds;
+  }
+  return { x: 0, y: 0, w: state.imgW, h: state.imgH };
+}
+
+function syncResizeInputsFromBase(resetToBase = false) {
+  const src = getActiveSourceRect();
+  if (resetToBase || !state.outW || !state.outH) {
+    state.outW = src.w;
+    state.outH = src.h;
+  }
+  $("resizeW").value = state.outW;
+  $("resizeH").value = state.outH;
+  $("origDimsHint").textContent = `${src.w}×${src.h}`;
+  updateExportSummary();
+}
+
+function updateExportSummary() {
+  const fmt = state.exportFormat.toUpperCase();
+  const bgDesc =
+    state.bgType === "none"
+      ? state.exportFormat === "jpeg"
+        ? "White BG (JPG)"
+        : "Transparent"
+      : state.bgType === "solid"
+      ? state.bgColor.toUpperCase()
+      : "Gradient";
+  $("exportSummaryText").textContent = `Export: ${state.outW} × ${state.outH} · ${fmt} · ${bgDesc}`;
+}
+
+function drawBackgroundFill(ctx, w, h, forceOpaque = false) {
+  if (state.bgType === "solid") {
+    ctx.fillStyle = state.bgColor;
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
+  if (state.bgType === "gradient") {
+    const rad = ((state.gradAngle - 90) * Math.PI) / 180;
+    const cx = w / 2;
+    const cy = h / 2;
+    const halfLen = (Math.abs(w * Math.cos(rad)) + Math.abs(h * Math.sin(rad))) / 2;
+    const x0 = cx - Math.cos(rad) * halfLen;
+    const y0 = cy - Math.sin(rad) * halfLen;
+    const x1 = cx + Math.cos(rad) * halfLen;
+    const y1 = cy + Math.sin(rad) * halfLen;
+    const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+    grad.addColorStop(0, state.gradFrom);
+    grad.addColorStop(1, state.gradTo);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
+  if (forceOpaque) {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+  }
+}
+
+function computeLayout(targetW, targetH) {
+  const src = getActiveSourceRect();
+  const pad = Math.max(0, Math.min(0.4, state.paddingPct / 100));
+  const availW = Math.max(1, targetW * (1 - 2 * pad));
+  const availH = Math.max(1, targetH * (1 - 2 * pad));
+  const scale = Math.min(availW / src.w, availH / src.h);
+  const dstW = src.w * scale;
+  const dstH = src.h * scale;
+  const dstX = (targetW - dstW) / 2;
+  const dstY = (targetH - dstH) / 2;
+  return { srcX: src.x, srcY: src.y, srcW: src.w, srcH: src.h, dstX, dstY, dstW, dstH };
+}
+
+function renderComposition(ctx, targetW, targetH, includeStrokes = false, forceOpaque = false) {
+  ctx.clearRect(0, 0, targetW, targetH);
+  drawBackgroundFill(ctx, targetW, targetH, forceOpaque);
+
+  const lay = computeLayout(targetW, targetH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(
+    cutoutCanvas,
+    lay.srcX, lay.srcY, lay.srcW, lay.srcH,
+    lay.dstX, lay.dstY, lay.dstW, lay.dstH
+  );
+
+  if (includeStrokes && state.hasSmartStrokes) {
+    ctx.save();
+    ctx.globalAlpha = 0.58;
+    ctx.drawImage(
+      strokeCanvas,
+      lay.srcX, lay.srcY, lay.srcW, lay.srcH,
+      lay.dstX, lay.dstY, lay.dstW, lay.dstH
+    );
+    ctx.restore();
+  }
+  return lay;
+}
+
 function renderDisplay() {
   if (!state.imgW || !state.imgH) return;
   rebuildCutout();
 
-  displayCanvas.width = state.imgW;
-  displayCanvas.height = state.imgH;
-  displayCtx.clearRect(0, 0, state.imgW, state.imgH);
-  displayCtx.drawImage(cutoutCanvas, 0, 0);
+  const targetW = Math.max(16, state.outW || state.imgW);
+  const targetH = Math.max(16, state.outH || state.imgH);
 
-  // Draw pending Smart AI selection strokes overlay
-  if (state.hasSmartStrokes) {
-    displayCtx.save();
-    displayCtx.globalAlpha = 0.58;
-    displayCtx.drawImage(strokeCanvas, 0, 0);
-    displayCtx.restore();
-  }
+  // Cap live preview canvas resolution at 1800px for silky 60fps brush strokes
+  const previewScale = Math.min(1, 1800 / Math.max(targetW, targetH));
+  const pw = Math.max(16, Math.round(targetW * previewScale));
+  const ph = Math.max(16, Math.round(targetH * previewScale));
 
-  origPreviewCanvas.width = state.imgW;
-  origPreviewCanvas.height = state.imgH;
-  origPreviewCtx.clearRect(0, 0, state.imgW, state.imgH);
-  origPreviewCtx.drawImage(origCanvas, 0, 0);
+  displayCanvas.width = pw;
+  displayCanvas.height = ph;
+  state.layout = renderComposition(displayCtx, pw, ph, true, false);
+
+  // Show checker behind canvas only when background is transparent
+  $("canvasWrap").classList.toggle("checker-box", state.bgType === "none");
+
+  // Keep compare original overlay aligned with the same layout
+  origPreviewCanvas.width = pw;
+  origPreviewCanvas.height = ph;
+  origPreviewCtx.clearRect(0, 0, pw, ph);
+  origPreviewCtx.fillStyle = "#13161f";
+  origPreviewCtx.fillRect(0, 0, pw, ph);
+  origPreviewCtx.drawImage(
+    origCanvas,
+    state.layout.srcX, state.layout.srcY, state.layout.srcW, state.layout.srcH,
+    state.layout.dstX, state.layout.dstY, state.layout.dstW, state.layout.dstH
+  );
 
   updateCompareVisual();
+  updateExportSummary();
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +365,7 @@ function undoMask() {
   state.redoStack.push(captureMaskSnapshot());
   const prev = state.undoStack.pop();
   maskCtx.putImageData(prev, 0, 0);
+  state.trimBounds = null;
   renderDisplay();
   updateMaskButtons();
 }
@@ -222,6 +375,7 @@ function redoMask() {
   state.undoStack.push(captureMaskSnapshot());
   const nxt = state.redoStack.pop();
   maskCtx.putImageData(nxt, 0, 0);
+  state.trimBounds = null;
   renderDisplay();
   updateMaskButtons();
 }
@@ -230,6 +384,7 @@ function resetMaskToInitial() {
   if (!state.initialMaskData) return;
   pushUndoSnapshot();
   maskCtx.putImageData(state.initialMaskData, 0, 0);
+  state.trimBounds = null;
   clearSmartStrokes();
   renderDisplay();
   showToast("Reset to original AI cutout");
@@ -324,8 +479,11 @@ async function runRemoval() {
     state.undoStack = [];
     state.redoStack = [];
     state.hasSmartStrokes = false;
+    state.trimBounds = null;
     strokeCtx.clearRect(0, 0, state.imgW, state.imgH);
 
+    syncResizeInputsFromBase(true);
+    setActiveScaleChip(1);
     renderDisplay();
 
     const badge = $("metaBadge");
@@ -383,6 +541,8 @@ async function runSmartRefine() {
     loadCutoutIntoMask(outImg);
     strokeCtx.clearRect(0, 0, state.imgW, state.imgH);
     state.hasSmartStrokes = false;
+    state.trimBounds = null;
+    if (state.autoTrim) syncResizeInputsFromBase(true);
     renderDisplay();
 
     if (totalMs) {
@@ -458,17 +618,21 @@ function updateBrushHint() {
 function getCanvasPoint(e) {
   const rect = displayCanvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
-  const x = ((e.clientX - rect.left) / rect.width) * displayCanvas.width;
-  const y = ((e.clientY - rect.top) / rect.height) * displayCanvas.height;
-  return { x, y, scaleX: rect.width / displayCanvas.width };
+  const cx = ((e.clientX - rect.left) / rect.width) * displayCanvas.width;
+  const cy = ((e.clientY - rect.top) / rect.height) * displayCanvas.height;
+  const lay = state.layout;
+  const nx = lay.srcX + ((cx - lay.dstX) / lay.dstW) * lay.srcW;
+  const ny = lay.srcY + ((cy - lay.dstY) / lay.dstH) * lay.srcH;
+  return { x: nx, y: ny };
 }
 
 function getEffectiveNativeRadius() {
   const rect = displayCanvas.getBoundingClientRect();
   if (rect.width <= 0) return state.brushSize * 0.5;
-  // Interpret brushSize as screen pixels so cursor size feels consistent across all image resolutions
-  const ratio = displayCanvas.width / rect.width;
-  return Math.max(1.5, (state.brushSize * 0.5) * ratio);
+  const lay = state.layout;
+  const cssToDisplay = displayCanvas.width / rect.width;
+  const displayToNative = lay.srcW / Math.max(1, lay.dstW);
+  return Math.max(1.5, state.brushSize * 0.5 * cssToDisplay * displayToNative);
 }
 
 function drawBrushDab(ctx, x, y, radius, softness, color, compositeOp) {
@@ -583,6 +747,9 @@ window.addEventListener("pointermove", (e) => {
 });
 
 window.addEventListener("pointerup", () => {
+  if (state.isPainting && state.brushMode === "direct") {
+    state.trimBounds = null;
+  }
   draggingCompare = false;
   state.isPainting = false;
   state.lastPt = null;
@@ -798,16 +965,29 @@ async function selectHistoryItem(item) {
 }
 
 // ---------------------------------------------------------------------------
-// Export: Copy & Download
+// Export: Copy & Download (WYSIWYG Resize + Background + Format)
 // ---------------------------------------------------------------------------
-async function renderExportBlob() {
+async function renderExportBlob(formatOverride = null) {
   rebuildCutout();
-  return await canvasToBlob(cutoutCanvas, "image/png");
+  const fmt = formatOverride || state.exportFormat;
+  const targetW = Math.max(16, Math.min(8192, Math.round(state.outW || state.imgW)));
+  const targetH = Math.max(16, Math.min(8192, Math.round(state.outH || state.imgH)));
+
+  const expCanvas = document.createElement("canvas");
+  expCanvas.width = targetW;
+  expCanvas.height = targetH;
+  const expCtx = expCanvas.getContext("2d");
+
+  const forceOpaque = fmt === "jpeg";
+  renderComposition(expCtx, targetW, targetH, false, forceOpaque);
+
+  const mime = fmt === "jpeg" ? "image/jpeg" : fmt === "webp" ? "image/webp" : "image/png";
+  return await canvasToBlob(expCanvas, mime, 0.94);
 }
 
 async function copyResultToClipboard() {
   if (!state.hasCutout) return;
-  const blob = await renderExportBlob();
+  const blob = await renderExportBlob("png");
 
   if (state.isWindows) {
     try {
@@ -815,7 +995,7 @@ async function copyResultToClipboard() {
       form.append("file", blob, "cutout.png");
       const res = await fetch("/api/clipboard/copy", { method: "POST", body: form });
       if (res.ok) {
-        showToast("Copied PNG to clipboard!", "success");
+        showToast(`Copied ${state.outW}×${state.outH} PNG to clipboard!`, "success");
         return;
       }
     } catch {
@@ -833,18 +1013,200 @@ async function copyResultToClipboard() {
 
 async function downloadResult() {
   if (!state.hasCutout) return;
-  const blob = await renderExportBlob();
+  const fmt = state.exportFormat;
+  const ext = fmt === "jpeg" ? "jpg" : fmt;
+  const blob = await renderExportBlob(fmt);
   const base = (state.sourceFilename || "image").replace(/\.[^.]+$/, "");
+  const suffix = state.bgType === "none" ? "nobg" : "edited";
+  const filename = `${base}-${suffix}-${state.outW}x${state.outH}.${ext}`;
+
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${base}-nobg.png`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(`Saved ${base}-nobg.png`, "success");
+  showToast(`Saved ${filename}`, "success");
 }
+
+// ---------------------------------------------------------------------------
+// Background Styling & Resize Controls
+// ---------------------------------------------------------------------------
+function setBgType(type) {
+  state.bgType = type;
+  $("bgTypeNone").classList.toggle("active", type === "none");
+  $("bgTypeSolid").classList.toggle("active", type === "solid");
+  $("bgTypeGradient").classList.toggle("active", type === "gradient");
+  $("solidControls").style.display = type === "solid" ? "flex" : "none";
+  $("gradientControls").style.display = type === "gradient" ? "flex" : "none";
+  $("bgModeLabel").textContent =
+    type === "none" ? "Transparent" : type === "solid" ? state.bgColor.toUpperCase() : `${state.gradAngle}° Gradient`;
+  renderDisplay();
+}
+
+function setSolidColor(hex) {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+  state.bgColor = hex.toLowerCase();
+  $("solidColorPicker").value = state.bgColor;
+  $("solidHexInput").value = state.bgColor;
+  $("solidSwatches").querySelectorAll(".swatch").forEach((s) => {
+    s.classList.toggle("active", s.dataset.color.toLowerCase() === state.bgColor);
+  });
+  if (state.bgType !== "solid") setBgType("solid");
+  else {
+    $("bgModeLabel").textContent = state.bgColor.toUpperCase();
+    renderDisplay();
+  }
+}
+
+function setActiveScaleChip(scaleVal) {
+  $("scalePresets").querySelectorAll(".chip").forEach((c) => {
+    c.classList.toggle("active", scaleVal !== null && Number(c.dataset.scale) === scaleVal);
+  });
+}
+
+function clearPresetChips() {
+  setActiveScaleChip(null);
+  $("sizePresets").querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+}
+
+$("bgTypeNone").addEventListener("click", () => setBgType("none"));
+$("bgTypeSolid").addEventListener("click", () => setBgType("solid"));
+$("bgTypeGradient").addEventListener("click", () => setBgType("gradient"));
+
+$("solidSwatches").querySelectorAll(".swatch").forEach((btn) => {
+  btn.addEventListener("click", () => setSolidColor(btn.dataset.color));
+});
+$("solidColorPicker").addEventListener("input", (e) => setSolidColor(e.target.value));
+$("solidHexInput").addEventListener("input", (e) => {
+  let v = e.target.value.trim();
+  if (!v.startsWith("#")) v = "#" + v;
+  if (/^#[0-9a-fA-F]{6}$/.test(v)) setSolidColor(v);
+});
+
+$("gradientSwatches").querySelectorAll(".swatch").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    $("gradientSwatches").querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
+    btn.classList.add("active");
+    state.gradFrom = btn.dataset.from;
+    state.gradTo = btn.dataset.to;
+    $("gradFromPicker").value = state.gradFrom;
+    $("gradToPicker").value = state.gradTo;
+    if (state.bgType !== "gradient") setBgType("gradient");
+    else renderDisplay();
+  });
+});
+
+$("gradFromPicker").addEventListener("input", (e) => {
+  state.gradFrom = e.target.value;
+  $("gradientSwatches").querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
+  if (state.bgType !== "gradient") setBgType("gradient");
+  else renderDisplay();
+});
+$("gradToPicker").addEventListener("input", (e) => {
+  state.gradTo = e.target.value;
+  $("gradientSwatches").querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
+  if (state.bgType !== "gradient") setBgType("gradient");
+  else renderDisplay();
+});
+
+const GRAD_ANGLES = [135, 90, 45, 180, 0, 225];
+$("btnGradAngle").addEventListener("click", () => {
+  const idx = (GRAD_ANGLES.indexOf(state.gradAngle) + 1) % GRAD_ANGLES.length;
+  state.gradAngle = GRAD_ANGLES[idx];
+  $("btnGradAngle").textContent = `${state.gradAngle}°`;
+  if (state.bgType === "gradient") {
+    $("bgModeLabel").textContent = `${state.gradAngle}° Gradient`;
+    renderDisplay();
+  }
+});
+
+$("paddingSlider").addEventListener("input", (e) => {
+  state.paddingPct = Number(e.target.value);
+  $("paddingVal").textContent = `${state.paddingPct}%`;
+  renderDisplay();
+});
+
+// Resize handlers
+$("btnLockAspect").addEventListener("click", () => {
+  state.aspectLocked = !state.aspectLocked;
+  $("btnLockAspect").classList.toggle("active-toggle", state.aspectLocked);
+  $("lockIcon").innerHTML = state.aspectLocked
+    ? '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'
+    : '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>';
+});
+
+$("resizeW").addEventListener("input", (e) => {
+  const val = parseInt(e.target.value, 10);
+  if (!val || val < 16 || val > 8192) return;
+  const src = getActiveSourceRect();
+  state.outW = val;
+  if (state.aspectLocked && src.w > 0) {
+    state.outH = Math.max(16, Math.round((val * src.h) / src.w));
+    $("resizeH").value = state.outH;
+  }
+  clearPresetChips();
+  renderDisplay();
+});
+
+$("resizeH").addEventListener("input", (e) => {
+  const val = parseInt(e.target.value, 10);
+  if (!val || val < 16 || val > 8192) return;
+  const src = getActiveSourceRect();
+  state.outH = val;
+  if (state.aspectLocked && src.h > 0) {
+    state.outW = Math.max(16, Math.round((val * src.w) / src.h));
+    $("resizeW").value = state.outW;
+  }
+  clearPresetChips();
+  renderDisplay();
+});
+
+$("scalePresets").querySelectorAll(".chip").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const scale = Number(btn.dataset.scale);
+    const src = getActiveSourceRect();
+    state.outW = Math.max(16, Math.round(src.w * scale));
+    state.outH = Math.max(16, Math.round(src.h * scale));
+    $("resizeW").value = state.outW;
+    $("resizeH").value = state.outH;
+    $("sizePresets").querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+    setActiveScaleChip(scale);
+    renderDisplay();
+  });
+});
+
+$("sizePresets").querySelectorAll(".chip").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.outW = Number(btn.dataset.w);
+    state.outH = Number(btn.dataset.h);
+    $("resizeW").value = state.outW;
+    $("resizeH").value = state.outH;
+    setActiveScaleChip(null);
+    $("sizePresets").querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
+    renderDisplay();
+  });
+});
+
+$("chkAutoTrim").addEventListener("change", (e) => {
+  state.autoTrim = e.target.checked;
+  state.trimBounds = null;
+  syncResizeInputsFromBase(true);
+  setActiveScaleChip(1);
+  $("sizePresets").querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+  renderDisplay();
+});
+
+document.querySelectorAll(".seg-btn[data-fmt]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".seg-btn[data-fmt]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.exportFormat = btn.dataset.fmt;
+    updateExportSummary();
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Compare Slider & Peek Original

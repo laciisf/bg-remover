@@ -226,6 +226,128 @@
             <button class="btn btn-xs" id="btnResetMask" type="button" disabled title="Reset to initial AI mask">Reset</button>
           </div>
         </div>
+
+        <!-- 2. Background Coloring (WYSIWYG Export) -->
+        <div class="panel-section">
+          <div class="section-header">
+            <span>Background</span>
+            <span id="bgModeLabel" style="font-size:10.5px;text-transform:none;letter-spacing:0;color:var(--text-muted)">Transparent</span>
+          </div>
+
+          <div class="segmented tri" role="group" aria-label="Background type">
+            <button class="seg-btn active" id="bgTypeNone" type="button">None</button>
+            <button class="seg-btn" id="bgTypeSolid" type="button">Solid</button>
+            <button class="seg-btn" id="bgTypeGradient" type="button">Gradient</button>
+          </div>
+
+          <!-- Solid Color Controls -->
+          <div id="solidControls" style="display:none;flex-direction:column;gap:8px">
+            <div class="swatch-grid" id="solidSwatches">
+              <button class="swatch active" data-color="#ffffff" style="background:#ffffff" title="Pure White"></button>
+              <button class="swatch" data-color="#f1f5f9" style="background:#f1f5f9" title="Soft Gray"></button>
+              <button class="swatch" data-color="#0f172a" style="background:#0f172a" title="Dark Slate"></button>
+              <button class="swatch" data-color="#000000" style="background:#000000" title="Pitch Black"></button>
+              <button class="swatch" data-color="#6366f1" style="background:#6366f1" title="Indigo"></button>
+              <button class="swatch" data-color="#0ea5e9" style="background:#0ea5e9" title="Sky Blue"></button>
+              <button class="swatch" data-color="#10b981" style="background:#10b981" title="Emerald"></button>
+              <button class="swatch" data-color="#f43f5e" style="background:#f43f5e" title="Rose"></button>
+              <button class="swatch" data-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
+              <button class="swatch" data-color="#a855f7" style="background:#a855f7" title="Purple"></button>
+              <button class="swatch" data-color="#fef3c7" style="background:#fef3c7" title="Warm Cream"></button>
+              <button class="swatch" data-color="#00b140" style="background:#00b140" title="Chroma Green"></button>
+            </div>
+            <div class="color-input-row">
+              <label class="color-well" title="Pick custom background color">
+                <input type="color" id="solidColorPicker" value="#ffffff" />
+              </label>
+              <input class="text-input" type="text" id="solidHexInput" value="#ffffff" maxlength="7" spellcheck="false" aria-label="Hex color" />
+            </div>
+          </div>
+
+          <!-- Gradient Controls -->
+          <div id="gradientControls" style="display:none;flex-direction:column;gap:8px">
+            <div class="swatch-grid" id="gradientSwatches">
+              <button class="swatch active" data-from="#6366f1" data-to="#a855f7" style="background:linear-gradient(135deg,#6366f1,#a855f7)" title="Indigo Glow"></button>
+              <button class="swatch" data-from="#ff7e5f" data-to="#feb47b" style="background:linear-gradient(135deg,#ff7e5f,#feb47b)" title="Sunset"></button>
+              <button class="swatch" data-from="#0ea5e9" data-to="#22d3ee" style="background:linear-gradient(135deg,#0ea5e9,#22d3ee)" title="Ocean"></button>
+              <button class="swatch" data-from="#10b981" data-to="#3b82f6" style="background:linear-gradient(135deg,#10b981,#3b82f6)" title="Aurora"></button>
+              <button class="swatch" data-from="#f43f5e" data-to="#fb923c" style="background:linear-gradient(135deg,#f43f5e,#fb923c)" title="Coral"></button>
+              <button class="swatch" data-from="#1e293b" data-to="#0f172a" style="background:linear-gradient(135deg,#1e293b,#0f172a)" title="Midnight"></button>
+            </div>
+            <div class="color-input-row">
+              <label class="color-well" title="Gradient start color">
+                <input type="color" id="gradFromPicker" value="#6366f1" />
+              </label>
+              <label class="color-well" title="Gradient end color">
+                <input type="color" id="gradToPicker" value="#a855f7" />
+              </label>
+              <button class="btn btn-xs" id="btnGradAngle" type="button" style="flex:1" title="Rotate gradient angle">135°</button>
+            </div>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label">
+              <span>Padding</span>
+              <strong id="paddingVal">0%</strong>
+            </div>
+            <input type="range" id="paddingSlider" min="0" max="30" value="0" />
+          </div>
+        </div>
+
+        <!-- 3. Instant Resize & Export -->
+        <div class="panel-section">
+          <div class="section-header">
+            <span>Resize & Export</span>
+            <span id="origDimsHint" style="font-size:10.5px;text-transform:none;letter-spacing:0;color:var(--text-muted)"></span>
+          </div>
+
+          <div class="dim-row">
+            <div class="dim-field">
+              <label for="resizeW">Width (px)</label>
+              <input class="text-input" type="number" id="resizeW" min="16" max="8192" step="1" />
+            </div>
+            <button class="btn btn-icon active-toggle" id="btnLockAspect" type="button" title="Lock aspect ratio">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" id="lockIcon">
+                <rect x="3" y="11" width="18" height="11" rx="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </button>
+            <div class="dim-field">
+              <label for="resizeH">Height (px)</label>
+              <input class="text-input" type="number" id="resizeH" min="16" max="8192" step="1" />
+            </div>
+          </div>
+
+          <div class="preset-chips" id="scalePresets">
+            <button class="chip" data-scale="0.25" type="button">25%</button>
+            <button class="chip" data-scale="0.5" type="button">50%</button>
+            <button class="chip" data-scale="0.75" type="button">75%</button>
+            <button class="chip active" data-scale="1" type="button">100%</button>
+          </div>
+
+          <div class="preset-chips" id="sizePresets">
+            <button class="chip" data-w="512" data-h="512" type="button">512²</button>
+            <button class="chip" data-w="1080" data-h="1080" type="button">1080²</button>
+            <button class="chip" data-w="1920" data-h="1080" type="button">1080p</button>
+            <button class="chip" data-w="1200" data-h="630" type="button">OG 1200</button>
+          </div>
+
+          <label class="toggle-row" title="Automatically crop empty transparent margins around the subject">
+            <span>Auto-Trim Margins</span>
+            <input type="checkbox" id="chkAutoTrim" />
+            <span class="switch"></span>
+          </label>
+
+          <div class="segmented tri" role="group" aria-label="Export format">
+            <button class="seg-btn active" data-fmt="png" type="button">PNG</button>
+            <button class="seg-btn" data-fmt="webp" type="button">WEBP</button>
+            <button class="seg-btn" data-fmt="jpeg" type="button">JPG</button>
+          </div>
+
+          <div class="export-summary">
+            <span id="exportSummaryText">Ready to export</span>
+          </div>
+        </div>
       </aside>
     </section>
   </main>
