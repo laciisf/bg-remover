@@ -22,6 +22,7 @@ from typing import Optional
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 import clipboard_win
 from remover import BackgroundRemover, DEFAULT_MODEL_ID, MODELS
@@ -40,6 +41,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="SnapCut Background Remover", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
@@ -93,6 +95,40 @@ async def remove_bg(
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Background removal failed: {exc}")
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "X-Inference-Ms": str(meta["inference_ms"]),
+            "X-Total-Ms": str(meta["total_ms"]),
+            "X-Provider": str(meta["provider"]),
+            "X-Model": str(meta["model"]),
+            "X-Model-Name": str(meta["model_name"]),
+            "X-Width": str(meta["width"]),
+            "X-Height": str(meta["height"]),
+        },
+    )
+
+
+@app.post("/api/refine")
+async def refine_bg(
+    image: UploadFile = File(...),
+    current_mask: UploadFile = File(...),
+    strokes: UploadFile = File(...),
+    model: str = Form(DEFAULT_MODEL_ID),
+) -> Response:
+    img_bytes = await image.read()
+    mask_bytes = await current_mask.read()
+    stroke_bytes = await strokes.read()
+    if not img_bytes or not mask_bytes or not stroke_bytes:
+        raise HTTPException(status_code=400, detail="Missing image, mask, or stroke data")
+    try:
+        png_bytes, meta = await asyncio_to_thread(
+            remover.refine_background, img_bytes, mask_bytes, stroke_bytes, model
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Mask refinement failed: {exc}")
 
     return Response(
         content=png_bytes,
