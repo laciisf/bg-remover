@@ -46,6 +46,7 @@ const state = {
   tool: "none",         // "none" | "select" | "erase" | "restore"
   brushSize: 32,        // in native image pixels scaled cleanly
   brushSoftness: 0.25,
+  ghostOpacity: 0.35,   // faint original image underlay opacity in restore/select mode
   isPainting: false,
   lastPt: null,
   hasSmartStrokes: false,
@@ -293,20 +294,39 @@ function computeLayout(targetW, targetH) {
   return { srcX: src.x, srcY: src.y, srcW: src.w, srcH: src.h, dstX, dstY, dstW, dstH };
 }
 
-function renderComposition(ctx, targetW, targetH, includeStrokes = false, forceOpaque = false) {
+function renderComposition(ctx, targetW, targetH, includeOverlays = false, forceOpaque = false) {
   ctx.clearRect(0, 0, targetW, targetH);
   drawBackgroundFill(ctx, targetW, targetH, forceOpaque);
 
   const lay = computeLayout(targetW, targetH);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
+
+  // In restore or click-select mode, draw a faint original image underlay beneath the cutout
+  // so hidden/removed areas are clearly visible while editing (never included in exports!)
+  const showGhost =
+    includeOverlays &&
+    state.hasCutout &&
+    state.ghostOpacity > 0 &&
+    (state.tool === "restore" || state.tool === "select");
+  if (showGhost) {
+    ctx.save();
+    ctx.globalAlpha = state.ghostOpacity;
+    ctx.drawImage(
+      origCanvas,
+      lay.srcX, lay.srcY, lay.srcW, lay.srcH,
+      lay.dstX, lay.dstY, lay.dstW, lay.dstH
+    );
+    ctx.restore();
+  }
+
   ctx.drawImage(
     cutoutCanvas,
     lay.srcX, lay.srcY, lay.srcW, lay.srcH,
     lay.dstX, lay.dstY, lay.dstW, lay.dstH
   );
 
-  if (includeStrokes && state.hasSmartStrokes) {
+  if (includeOverlays && state.hasSmartStrokes) {
     ctx.save();
     ctx.globalAlpha = 0.58;
     ctx.drawImage(
@@ -316,7 +336,7 @@ function renderComposition(ctx, targetW, targetH, includeStrokes = false, forceO
     );
     ctx.restore();
   }
-  if (includeStrokes && state.hasObjectSelection) {
+  if (includeOverlays && state.hasObjectSelection) {
     ctx.drawImage(
       selectOutlineCanvas,
       lay.srcX, lay.srcY, lay.srcW, lay.srcH,
@@ -745,6 +765,7 @@ function setTool(tool) {
   $("canvasWrap").classList.toggle("select-active", tool === "select");
   if (!isBrush) $("brushCursor").style.display = "none";
   updateBrushHint();
+  renderDisplay();
 }
 
 function updateBrushHint() {
