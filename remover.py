@@ -404,6 +404,154 @@ class BackgroundRemover:
         prop = np.clip((prop - 0.22) / 0.35, 0.0, 1.0)
         return np.maximum(prop, seed_mask)
 
+    @staticmethod
+    def _box_mean(arr: np.ndarray, r: int) -> np.ndarray:
+        """O(1)-per-pixel box mean via float64 2D integral image (exact, no cancellation)."""
+        h, w = arr.shape
+        r = max(1, min(r, min(h, w) // 2))
+        padded = np.pad(arr.astype(np.float64, copy=False), ((r, r), (r, r)), mode="edge")
+        cs = np.zeros((padded.shape[0] + 1, padded.shape[1] + 1), dtype=np.float64)
+        np.cumsum(padded, axis=0, out=cs[1:, 1:])
+        np.cumsum(cs[1:, 1:], axis=1, out=cs[1:, 1:])
+        win = 2 * r + 1
+        out = cs[win:, win:] - cs[:-win, win:] - cs[win:, :-win] + cs[:-win, :-win]
+        return (out * (1.0 / float(win * win))).astype(np.float32)
+
+    @classmethod
+    def _fast_rgb_guided_filter(
+        cls,
+        img_rgb: np.ndarray,
+        alpha: np.ndarray,
+        radius: int = 12,
+        eps: float = 1e-4,
+    ) -> np.ndarray:
+        """
+        Fast 3-channel RGB Guided Filter (He & Sun 2015).
+        Snaps soft alpha boundaries onto exact color & luminance edges of `img_rgb`,
+        eliminating blurry halos and jagged artifacts around restored objects.
+        """
+        h, w = alpha.shape
+        scale = min(1.0, 480.0 / max(h, w))
+        sh = max(32, int(round(h * scale)))
+        sw = max(32, int(round(w * scale)))
+        r = max(3, int(round(radius * scale)))
+
+        if scale < 0.99:
+            I_s = np.asarray(
+                Image.fromarray(img_rgb, mode="RGB").resize((sw, sh), Image.Resampling.BILINEAR),
+                dtype=np.float32,
+            ) * (1.0 / 255.0)
+            p_s = np.asarray(
+                Image.fromarray((np.clip(alpha, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L").resize(
+                    (sw, sh), Image.Resampling.BILINEAR
+                ),
+                dtype=np.float32,
+            ) * (1.0 / 255.0)
+        else:
+            I_s = img_rgb.astype(np.float32) * (1.0 / 255.0)
+            p_s = alpha.astype(np.float32)
+
+        Ir, Ig, Ib = I_s[:, :, 0], I_s[:, :, 1], I_s[:, :, 2]
+
+        mean_Ir = cls._box_mean(Ir, r)
+        mean_Ig = cls._box_mean(Ig, r)
+        mean_Ib = cls._box_mean(Ib, r)
+        mean_p = cls._box_mean(p_s, r)
+
+        cov_Irp = cls._box_mean(Ir * p_s, r) - mean_Ir * mean_p
+        cov_Igp = cls._box_mean(Ig * p_s, r) - mean_Ig * mean_p
+        cov_Ibp = cls._box_mean(Ib * p_s, r) - mean_Ib * mean_p
+
+        var_rr = cls._box_mean(Ir * Ir, r) - mean_Ir * mean_Ir + eps
+        var_rg = cls._box_mean(Ir * Ig, r) - mean_Ir * mean_Ig
+        var_rb = cls._box_mean(Ir * Ib, r) - mean_Ir * mean_Ib
+        var_gg = cls._box_mean(Ig * Ig, r) - mean_Ig * mean_Ig + eps
+        var_gb = cls._box_mean(Ig * Ib, r) - mean_Ig * mean_Ib
+        var_bb = cls._box_mean(Ib * Ib, r) - mean_Ib * mean_Ib + eps
+
+        c_rr = var_gg * var_bb - var_gb * var_gb
+        c_rg = var_gb * var_rb - var_rg * var_bb
+        c_rb = var_rg * var_gb - var_gg * var_rb
+        c_gg = var_rr * var_bb - var_rb * var_rb
+        c_gb = var_rg * var_rb - var_rr * var_gb
+        c_bb = var_rr * var_gg - var_rg * var_rg
+
+        det = var_rr * c_rr + var_rg * c_rg + var_rb * c_rb
+        inv_det = 1.0 / np.maximum(det, 1e-10)
+
+        ar = (c_rr * cov_Irp + c_rg * cov_Igp + c_rb * cov_Ibp) * inv_det
+        ag = (c_rg * cov_Irp + c_gg * cov_Igp + c_gb * cov_Ibp) * inv_det
+        ab = (c_rb * cov_Irp + c_gb * cov_Igp + c_bb * cov_Ibp) * inv_det
+
+        b = mean_p - ar * mean_Ir - ag * mean_Ig - ab * mean_Ib
+
+        mean_ar = cls._box_mean(ar, r)
+        mean_ag = cls._box_mean(ag, r)
+        mean_ab = cls._box_mean(ab, r)
+        mean_b = cls._box_mean(b, r)
+
+        if scale < 0.99:
+            def _up(ch: np.ndarray) -> np.ndarray:
+                return np.asarray(
+                    Image.fromarray(ch, mode="F").resize((w, h), Image.Resampling.BILINEAR),
+                    dtype=np.float32,
+                )
+            mean_ar = _up(mean_ar)
+            mean_ag = _up(mean_ag)
+            mean_ab = _up(mean_ab)
+            mean_b = _up(mean_b)
+
+        I_full = img_rgb.astype(np.float32) * (1.0 / 255.0)
+        q = (
+            mean_ar * I_full[:, :, 0]
+            + mean_ag * I_full[:, :, 1]
+            + mean_ab * I_full[:, :, 2]
+            + mean_b
+        )
+        return np.clip(q, 0.0, 1.0)
+
+    @classmethod
+    def _refine_alpha_edges(
+        cls,
+        img_rgb: Image.Image,
+        alpha_f32: np.ndarray,
+        radius: int = 12,
+        eps: float = 1e-4,
+        sharpen: float = 0.35,
+    ) -> np.ndarray:
+        """
+        Refine cutout boundaries using RGB-guided edge snapping and halo suppression.
+        Only modifies the edge transition band so solid interiors stay untouched.
+        """
+        h, w = alpha_f32.shape
+        rgb_arr = np.asarray(img_rgb, dtype=np.uint8)
+        guided = cls._fast_rgb_guided_filter(rgb_arr, alpha_f32, radius=radius, eps=eps)
+
+        # Compute dilated edge transition band quickly on downscaled grid
+        scale = min(1.0, 320.0 / max(h, w))
+        sh, sw = max(32, int(round(h * scale))), max(32, int(round(w * scale)))
+        edge_band = np.clip(1.0 - np.abs(alpha_f32 * 2.0 - 1.0), 0.0, 1.0)
+        eb_s = np.asarray(
+            Image.fromarray((edge_band * 255.0).astype(np.uint8), mode="L").resize((sw, sh), Image.Resampling.BILINEAR),
+            dtype=np.float32,
+        ) * (1.0 / 255.0)
+        band_s = np.clip(cls._box_mean(eb_s, max(2, int(round(radius * scale * 0.7)))) * 3.0, 0.0, 1.0)
+        band = np.asarray(
+            Image.fromarray((band_s * 255.0).astype(np.uint8), mode="L").resize((w, h), Image.Resampling.BILINEAR),
+            dtype=np.float32,
+        ) * (1.0 / 255.0)
+
+        blended = alpha_f32 * (1.0 - band) + guided * band
+
+        # Gentle S-curve halo suppression in the edge band while keeping anti-aliased edges smooth
+        if sharpen > 0.0:
+            lo = 0.06 * sharpen
+            hi = 1.0 - 0.06 * sharpen
+            tight = np.clip((blended - lo) / max(1e-4, hi - lo), 0.0, 1.0)
+            # Subtle edge contrast lift
+            blended = blended * (1.0 - band * 0.6) + tight * (band * 0.6)
+        return np.clip(blended, 0.0, 1.0)
+
     def remove_background(
         self,
         image_bytes: bytes,
@@ -421,6 +569,9 @@ class BackgroundRemover:
         img_rgb = img.convert("RGB")
 
         mask, spec, provider, t_inf = self._infer_mask(img_rgb, model_id=model_id)
+        alpha_f = np.asarray(mask, dtype=np.float32) / 255.0
+        alpha_f = self._refine_alpha_edges(img_rgb, alpha_f, radius=6, eps=3e-4, sharpen=0.2)
+        mask = Image.fromarray((alpha_f * 255.0).round().astype(np.uint8), mode="L")
 
         out_rgba = img_rgb.convert("RGBA")
         out_rgba.putalpha(mask)
@@ -602,6 +753,7 @@ class BackgroundRemover:
             ) / 255.0
             refined = np.maximum(refined, np.maximum(keep_raw, k_soft * 0.9))
 
+        refined = self._refine_alpha_edges(img_rgb, refined, radius=8, eps=2e-4, sharpen=0.35)
         final_mask = Image.fromarray((np.clip(refined, 0.0, 1.0) * 255.0).round().astype(np.uint8), mode="L")
         out_rgba = img_rgb.convert("RGBA")
         out_rgba.putalpha(final_mask)
