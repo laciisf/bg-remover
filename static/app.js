@@ -987,6 +987,7 @@ $("stage").addEventListener("pointerdown", (e) => {
   if (e.target.closest(".zoom-bar") || e.target.closest(".select-action-bar") || e.target.closest(".resize-handle")) return;
 
   // Pan on: Middle mouse button, Alt + Left drag (any tool), OR Left drag in View mode (when not comparing)
+  if (e.target.closest(".compare-scrub-bar")) return;
   const wantPan =
     e.button === 1 ||
     (e.button === 0 && e.altKey) ||
@@ -1541,20 +1542,31 @@ function updateCompareVisual() {
   const overlay = $("origOverlay");
   const line = $("compareLine");
   const stage = $("stage");
+  const scrubBar = $("compareScrubBar");
+  const badgeBefore = $("compareBadgeBefore");
+  const badgeAfter = $("compareBadgeAfter");
 
   if (state.peekingOriginal) {
     overlay.style.clipPath = "inset(0 0% 0 0)";
     stage.classList.remove("comparing");
+    scrubBar.classList.remove("visible");
     return;
   }
 
   if (state.comparing) {
     stage.classList.add("comparing");
+    stage.classList.remove("pan-ready");
+    scrubBar.classList.add("visible");
     const pct = Math.max(0, Math.min(100, state.compareRatio * 100));
     overlay.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
     line.style.left = `${pct}%`;
+    $("compareSliderInput").value = Math.round(pct);
+    badgeBefore.style.opacity = pct < 14 ? "0" : "1";
+    badgeAfter.style.opacity = pct > 86 ? "0" : "1";
   } else {
     stage.classList.remove("comparing");
+    stage.classList.toggle("pan-ready", state.tool === "none");
+    scrubBar.classList.remove("visible");
     overlay.style.clipPath = "inset(0 100% 0 0)";
   }
 }
@@ -1602,6 +1614,11 @@ $("btnCompare").addEventListener("click", () => {
   if (!state.comparing && state.tool !== "none") setTool("none");
   state.comparing = !state.comparing;
   $("btnCompare").classList.toggle("active-toggle", state.comparing);
+  updateCompareVisual();
+});
+
+$("compareSliderInput").addEventListener("input", (e) => {
+  state.compareRatio = Number(e.target.value) / 100;
   updateCompareVisual();
 });
 
@@ -1702,6 +1719,7 @@ window.addEventListener("keydown", (e) => {
       if (k === "s") { setTool(state.tool === "select" ? "none" : "select"); return; }
       if (k === "e") { setTool(state.tool === "erase" ? "none" : "erase"); return; }
       if (k === "r") { setTool(state.tool === "restore" ? "none" : "restore"); return; }
+      if (k === "c") { $("btnCompare").click(); return; }
       if (e.key === "+" || e.key === "=") { zoomTowardPoint(state.targetZoom * 1.25); return; }
       if (e.key === "-") { zoomTowardPoint(state.targetZoom / 1.25); return; }
       if (e.key === "0") { resetZoomPan(false); return; }

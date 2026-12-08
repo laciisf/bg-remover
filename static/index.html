@@ -105,6 +105,8 @@
               <div class="orig-overlay" id="origOverlay">
                 <canvas id="origPreviewCanvas"></canvas>
               </div>
+              <div class="compare-badge before" id="compareBadgeBefore">Before</div>
+              <div class="compare-badge after" id="compareBadgeAfter">After</div>
               <div class="compare-line" id="compareLine">
                 <div class="compare-handle">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -114,6 +116,13 @@
                 </div>
               </div>
             </div>
+          </div>
+
+          <!-- Floating Before/After Scrub Bar -->
+          <div class="compare-scrub-bar" id="compareScrubBar">
+            <span>Before</span>
+            <input type="range" id="compareSliderInput" min="0" max="100" value="50" aria-label="Before and after comparison" />
+            <span>After</span>
           </div>
 
           <!-- Floating Zoom & Pan Bar -->
@@ -169,8 +178,13 @@
           </div>
 
           <div class="dock-group">
-            <button class="btn btn-sm" id="btnCompare" type="button" title="Before/after slider (hold Space to peek original)">
-              Compare
+            <button class="btn btn-sm" id="btnCompare" type="button" title="Toggle before/after comparison slider (C, or hold Space to peek original)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="3" x2="12" y2="21"/>
+                <polyline points="8 8 4 12 8 16"/>
+                <polyline points="16 8 20 12 16 16"/>
+              </svg>
+              Before / After
             </button>
             <button class="btn btn-sm" id="btnCopy" type="button" title="Copy image to clipboard (Ctrl+C)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
