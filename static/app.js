@@ -72,6 +72,8 @@ const state = {
   autoTrim: false,
   trimBounds: null,      // { x, y, w, h } cached tight alpha bounding box
   exportFormat: "png",   // "png" | "webp" | "jpeg"
+  showResizeFrame: true,
+  resizeDrag: null,      // { handle, startX, startY, startW, startH, pxPerOutX, pxPerOutY }
 
   // Cached layout transform between native cutoutCanvas and displayCanvas
   layout: { srcX: 0, srcY: 0, srcW: 1, srcH: 1, dstX: 0, dstY: 0, dstW: 1, dstH: 1 },
@@ -392,7 +394,18 @@ function renderDisplay() {
   );
 
   updateCompareVisual();
+  updateResizeFrameVisibility();
   updateExportSummary();
+}
+
+function updateResizeFrameVisibility() {
+  const show =
+    state.hasCutout &&
+    state.showResizeFrame &&
+    state.tool === "none" &&
+    !state.comparing &&
+    !state.peekingOriginal;
+  $("resizeFrame").classList.toggle("visible", show);
 }
 
 // ---------------------------------------------------------------------------
@@ -1041,6 +1054,10 @@ $("canvasWrap").addEventListener("pointerdown", (e) => {
 });
 
 window.addEventListener("pointermove", (e) => {
+  if (state.resizeDrag) {
+    handleResizeFrameDrag(e);
+    return;
+  }
   if (state.isPanning) {
     const dx = e.clientX - state.panStartX;
     const dy = e.clientY - state.panStartY;
@@ -1066,6 +1083,10 @@ window.addEventListener("pointermove", (e) => {
 });
 
 window.addEventListener("pointerup", () => {
+  if (state.resizeDrag) {
+    state.resizeDrag = null;
+    $("resizeFrame").classList.remove("dragging");
+  }
   if (state.isPanning) {
     state.isPanning = false;
     $("stage").classList.remove("panning");
@@ -1517,6 +1538,93 @@ $("sizePresets").querySelectorAll(".chip").forEach((btn) => {
   });
 });
 
+// Interactive Draggable Resize Frame (Corners & Edges)
+function handleResizeFrameDrag(e) {
+  const d = state.resizeDrag;
+  if (!d) return;
+  const dxScreen = e.clientX - d.startX;
+  const dyScreen = e.clientY - d.startY;
+  const h = d.handle;
+
+  const isCorner = h.length === 2;
+  const dirX = h.includes("e") ? 1 : h.includes("w") ? -1 : 0;
+  const dirY = h.includes("s") ? 1 : h.includes("n") ? -1 : 0;
+
+  // Since canvas is centered in viewport, doubling the edge delta keeps the handle locked to the cursor
+  const deltaOutX = dirX !== 0 ? (dxScreen * dirX * 2) / Math.max(0.05, d.pxPerOutX) : 0;
+  const deltaOutY = dirY !== 0 ? (dyScreen * dirY * 2) / Math.max(0.05, d.pxPerOutY) : 0;
+
+  let newW = d.startW;
+  let newH = d.startH;
+
+  if (isCorner) {
+    const keepRatio = e.shiftKey ? !state.aspectLocked : state.aspectLocked;
+    if (keepRatio && d.startW > 0 && d.startH > 0) {
+      const scaleX = (d.startW + deltaOutX) / d.startW;
+      const scaleY = (d.startH + deltaOutY) / d.startH;
+      const s = Math.abs(scaleX - 1) >= Math.abs(scaleY - 1) ? scaleX : scaleY;
+      const clampedS = Math.max(32 / Math.min(d.startW, d.startH), Math.min(8192 / Math.max(d.startW, d.startH), s));
+      newW = Math.round(d.startW * clampedS);
+      newH = Math.round(d.startH * clampedS);
+    } else {
+      newW = Math.round(d.startW + deltaOutX);
+      newH = Math.round(d.startH + deltaOutY);
+    }
+  } else {
+    // Edge drag adjusts width or height directly; hold Shift to scale proportionally
+    if (dirX !== 0) {
+      newW = Math.round(d.startW + deltaOutX);
+      if (e.shiftKey && d.startW > 0) {
+        newH = Math.round((newW * d.startH) / d.startW);
+      }
+    }
+    if (dirY !== 0) {
+      newH = Math.round(d.startH + deltaOutY);
+      if (e.shiftKey && d.startH > 0) {
+        newW = Math.round((newH * d.startW) / d.startH);
+      }
+    }
+  }
+
+  newW = Math.max(32, Math.min(8192, newW));
+  newH = Math.max(32, Math.min(8192, newH));
+
+  if (newW !== state.outW || newH !== state.outH) {
+    state.outW = newW;
+    state.outH = newH;
+    $("resizeW").value = newW;
+    $("resizeH").value = newH;
+    $("resizeLivePill").textContent = `${newW} × ${newH} px`;
+    clearPresetChips();
+    renderDisplay();
+  }
+}
+
+document.querySelectorAll(".resize-handle").forEach((el) => {
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !state.hasCutout) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = displayCanvas.getBoundingClientRect();
+    state.resizeDrag = {
+      handle: el.dataset.handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: state.outW || state.imgW,
+      startH: state.outH || state.imgH,
+      pxPerOutX: rect.width / Math.max(1, state.outW || state.imgW),
+      pxPerOutY: rect.height / Math.max(1, state.outH || state.imgH),
+    };
+    $("resizeLivePill").textContent = `${state.resizeDrag.startW} × ${state.resizeDrag.startH} px`;
+    $("resizeFrame").classList.add("dragging");
+  });
+});
+
+$("chkResizeFrame").addEventListener("change", (e) => {
+  state.showResizeFrame = e.target.checked;
+  updateResizeFrameVisibility();
+});
+
 $("chkAutoTrim").addEventListener("change", (e) => {
   state.autoTrim = e.target.checked;
   state.trimBounds = null;
@@ -1569,6 +1677,7 @@ function updateCompareVisual() {
     scrubBar.classList.remove("visible");
     overlay.style.clipPath = "inset(0 100% 0 0)";
   }
+  updateResizeFrameVisibility();
 }
 
 let draggingCompare = false;

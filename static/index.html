@@ -100,20 +100,35 @@
           </div>
 
           <div class="stage-viewport" id="stageViewport">
-            <div class="canvas-wrap checker-box" id="canvasWrap">
-              <canvas id="displayCanvas"></canvas>
-              <div class="orig-overlay" id="origOverlay">
-                <canvas id="origPreviewCanvas"></canvas>
-              </div>
-              <div class="compare-badge before" id="compareBadgeBefore">Before</div>
-              <div class="compare-badge after" id="compareBadgeAfter">After</div>
-              <div class="compare-line" id="compareLine">
-                <div class="compare-handle">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="m9 18-6-6 6-6"/>
-                    <path d="m15 6 6 6-6 6"/>
-                  </svg>
+            <div class="canvas-shell" id="canvasShell">
+              <div class="canvas-wrap checker-box" id="canvasWrap">
+                <canvas id="displayCanvas"></canvas>
+                <div class="orig-overlay" id="origOverlay">
+                  <canvas id="origPreviewCanvas"></canvas>
                 </div>
+                <div class="compare-badge before" id="compareBadgeBefore">Before</div>
+                <div class="compare-badge after" id="compareBadgeAfter">After</div>
+                <div class="compare-line" id="compareLine">
+                  <div class="compare-handle">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="m9 18-6-6 6-6"/>
+                      <path d="m15 6 6 6-6 6"/>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Interactive Draggable Resize Frame (4 Corners + 4 Edges) -->
+              <div class="resize-frame" id="resizeFrame">
+                <div class="resize-live-pill" id="resizeLivePill">0 × 0 px</div>
+                <div class="resize-handle corner nw" data-handle="nw" title="Drag corner to resize"></div>
+                <div class="resize-handle corner ne" data-handle="ne" title="Drag corner to resize"></div>
+                <div class="resize-handle corner sw" data-handle="sw" title="Drag corner to resize"></div>
+                <div class="resize-handle corner se" data-handle="se" title="Drag corner to resize"></div>
+                <div class="resize-handle edge n" data-handle="n" title="Drag top edge to adjust height"></div>
+                <div class="resize-handle edge s" data-handle="s" title="Drag bottom edge to adjust height"></div>
+                <div class="resize-handle edge w" data-handle="w" title="Drag left edge to adjust width"></div>
+                <div class="resize-handle edge e" data-handle="e" title="Drag right edge to adjust width"></div>
               </div>
             </div>
           </div>
@@ -371,6 +386,12 @@
             <button class="chip" data-w="1920" data-h="1080" type="button">1080p</button>
             <button class="chip" data-w="1200" data-h="630" type="button">OG 1200</button>
           </div>
+
+          <label class="toggle-row" title="Show interactive corner & edge handles around the image to resize by dragging">
+            <span>Draggable Resize Frame</span>
+            <input type="checkbox" id="chkResizeFrame" checked />
+            <span class="switch"></span>
+          </label>
 
           <label class="toggle-row" title="Automatically crop empty transparent margins around the subject">
             <span>Auto-Trim Margins</span>
