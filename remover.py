@@ -884,3 +884,123 @@ class BackgroundRemover:
             "total_ms": round(total_ms),
         }
         return buf.getvalue(), meta
+
+    def select_object_at_point(
+        self,
+        image_bytes: bytes,
+        norm_x: float,
+        norm_y: float,
+        model_id: str = DEFAULT_MODEL_ID,
+    ) -> tuple[bytes, dict[str, object]]:
+        """
+        Click-to-select a single object (e.g., a car or person) at normalized coordinates (norm_x, norm_y).
+        Uses multi-scale focused AI segmentation around the clicked point + connected-component
+        isolation + RGB-guided edge snapping to extract only that object's exact silhouette.
+        Returns an RGBA PNG where alpha is the selected object's mask.
+        """
+        from PIL import ImageDraw, ImageFilter
+
+        t0 = time.perf_counter()
+        img = Image.open(io.BytesIO(image_bytes))
+        img = ImageOps.exif_transpose(img)
+        orig_w, orig_h = img.size
+        img_rgb = img.convert("RGB")
+
+        px = max(0, min(orig_w - 1, int(round(norm_x * orig_w))))
+        py = max(0, min(orig_h - 1, int(round(norm_y * orig_h))))
+
+        seed_r = max(6, int(min(orig_w, orig_h) * 0.014))
+        seed_img = Image.new("L", (orig_w, orig_h), 0)
+        ImageDraw.Draw(seed_img).ellipse((px - seed_r, py - seed_r, px + seed_r, py + seed_r), fill=255)
+        seed_mask = np.asarray(seed_img, dtype=np.float32) / 255.0
+
+        total_inf_ms = 0.0
+        _, spec, provider = self.ensure_loaded(model_id)
+        best_obj = np.zeros((orig_h, orig_w), dtype=np.float32)
+        found = False
+
+        # Multi-scale crops centered on the clicked point: local -> medium -> full image
+        for frac in (0.42, 0.78, 1.0):
+            if frac >= 0.99:
+                x0, y0, x1, y1 = 0, 0, orig_w, orig_h
+            else:
+                half_w = max(128, int(orig_w * frac * 0.5))
+                half_h = max(128, int(orig_h * frac * 0.5))
+                x0 = max(0, px - half_w)
+                y0 = max(0, py - half_h)
+                x1 = min(orig_w, px + half_w)
+                y1 = min(orig_h, py + half_h)
+
+            crop_rgb = img_rgb.crop((x0, y0, x1, y1))
+            crop_mask_img, spec, provider, inf_ms = self._infer_mask(crop_rgb, model_id=model_id)
+            total_inf_ms += inf_ms
+            crop_alpha = np.asarray(crop_mask_img, dtype=np.float32) / 255.0
+
+            crop_seed = seed_mask[y0:y1, x0:x1] > 0.2
+            crop_fg = crop_alpha > 0.28
+            comp = self._keep_intersecting_components(crop_fg, crop_seed)
+
+            if np.any(comp):
+                comp_img = Image.fromarray((comp.astype(np.uint8) * 255), mode="L")
+                comp_gate = np.asarray(
+                    comp_img.filter(ImageFilter.MaxFilter(size=7)).filter(ImageFilter.GaussianBlur(radius=2.5)),
+                    dtype=np.float32,
+                ) / 255.0
+                obj_crop = crop_alpha * np.clip(comp_gate * 1.4, 0.0, 1.0)
+
+                best_obj = np.zeros((orig_h, orig_w), dtype=np.float32)
+                best_obj[y0:y1, x0:x1] = obj_crop
+                found = True
+
+                # If the detected object doesn't hit an interior crop border, we have the complete object!
+                clipped = (
+                    (x0 > 0 and bool(np.any(comp[:, :2])))
+                    or (x1 < orig_w and bool(np.any(comp[:, -2:])))
+                    or (y0 > 0 and bool(np.any(comp[:2, :])))
+                    or (y1 < orig_h and bool(np.any(comp[-2:, :])))
+                )
+                if not clipped or frac >= 0.99:
+                    break
+
+        # Fallback to edge-aware color region segmentation if AI didn't detect a salient object
+        if not found:
+            scale = min(1.0, 288.0 / max(orig_w, orig_h))
+            sw, sh = max(32, int(round(orig_w * scale))), max(32, int(round(orig_h * scale)))
+            rgb_small = np.asarray(img_rgb.resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32)
+            sd_small = np.asarray(
+                seed_img.resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32
+            ) / 255.0
+            prop_s = self._edge_aware_propagate(rgb_small, sd_small, iterations=96, sigma_color=18.0)
+            best_obj = np.asarray(
+                Image.fromarray((np.clip(prop_s, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L").resize(
+                    (orig_w, orig_h), Image.Resampling.BILINEAR
+                ),
+                dtype=np.float32,
+            ) / 255.0
+            found = bool(np.any(best_obj > 0.25))
+
+        if found:
+            best_obj = self._refine_alpha_edges(img_rgb, best_obj, radius=10, eps=1.5e-4, sharpen=0.35)
+
+        mask_u8 = (np.clip(best_obj, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+        ys, xs = np.where(mask_u8 > 40)
+        bbox = f"{int(xs.min())},{int(ys.min())},{int(xs.max())},{int(ys.max())}" if ys.size > 0 else "0,0,0,0"
+
+        # Return RGBA PNG (white RGB + alpha mask) for instant GPU canvas compositing on frontend
+        out_rgba = Image.new("RGBA", (orig_w, orig_h), (255, 255, 255, 0))
+        out_rgba.putalpha(Image.fromarray(mask_u8, mode="L"))
+        buf = io.BytesIO()
+        out_rgba.save(buf, format="PNG", compress_level=1)
+        total_ms = (time.perf_counter() - t0) * 1000.0
+
+        meta = {
+            "width": orig_w,
+            "height": orig_h,
+            "found": found,
+            "bbox": bbox,
+            "model": spec.id,
+            "provider": provider,
+            "inference_ms": round(total_inf_ms),
+            "total_ms": round(total_ms),
+        }
+        return buf.getvalue(), meta

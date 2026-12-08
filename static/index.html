@@ -116,6 +116,14 @@
 
           <div class="brush-hint-badge" id="brushHint"></div>
 
+          <!-- Floating Object Selection Action Bar -->
+          <div class="select-action-bar" id="selectActionBar">
+            <span class="select-action-label" id="selectActionLabel">Object detected</span>
+            <button class="btn btn-xs active-restore" id="btnApplySelectRestore" type="button">Restore Object</button>
+            <button class="btn btn-xs active-erase" id="btnApplySelectErase" type="button">Erase Object</button>
+            <button class="btn btn-xs" id="btnCancelSelect" type="button">Cancel</button>
+          </div>
+
           <div class="processing-overlay" id="processingOverlay">
             <div class="spinner"></div>
             <div id="processingText" style="font-size:13.5px;color:#e2e8f0;font-weight:550">Removing background...</div>
@@ -181,7 +189,7 @@
         <div class="panel-section">
           <div class="section-header">
             <span>Refine Mask</span>
-            <span style="font-size:10.5px;text-transform:none;letter-spacing:0;color:var(--text-muted)">E / R · [ ]</span>
+            <span style="font-size:10.5px;text-transform:none;letter-spacing:0;color:var(--text-muted)">S / E / R</span>
           </div>
 
           <div class="segmented" role="group" aria-label="Brush mode">
@@ -189,8 +197,9 @@
             <button class="seg-btn" id="modeDirect" type="button" title="Paint directly on the alpha mask in real time">Direct Brush</button>
           </div>
 
-          <div class="tool-row">
+          <div class="tool-row quad">
             <button class="btn btn-xs active-toggle" id="toolNone" type="button">View</button>
+            <button class="btn btn-xs" id="toolSelect" type="button" title="Click an object (car, person, etc.) to auto-detect its outline (S)">Select</button>
             <button class="btn btn-xs" id="toolErase" type="button" title="Erase unwanted areas (E)">Erase</button>
             <button class="btn btn-xs" id="toolRestore" type="button" title="Restore missed areas (R)">Restore</button>
           </div>

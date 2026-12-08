@@ -13,6 +13,11 @@ const strokeCtx = strokeCanvas.getContext("2d");
 const cutoutCanvas = document.createElement("canvas");
 const cutoutCtx = cutoutCanvas.getContext("2d");
 
+const selectMaskCanvas = document.createElement("canvas");
+const selectMaskCtx = selectMaskCanvas.getContext("2d", { willReadFrequently: true });
+const selectOutlineCanvas = document.createElement("canvas");
+const selectOutlineCtx = selectOutlineCanvas.getContext("2d");
+
 const displayCanvas = $("displayCanvas");
 const displayCtx = displayCanvas.getContext("2d");
 const origPreviewCanvas = $("origPreviewCanvas");
@@ -38,12 +43,13 @@ const state = {
 
   // Brush & Smart AI Refine
   brushMode: "smart",   // "smart" | "direct"
-  tool: "none",         // "none" | "erase" | "restore"
+  tool: "none",         // "none" | "select" | "erase" | "restore"
   brushSize: 32,        // in native image pixels scaled cleanly
   brushSoftness: 0.25,
   isPainting: false,
   lastPt: null,
   hasSmartStrokes: false,
+  hasObjectSelection: false,
 
   // Undo/Redo stack of mask ImageData snapshots
   initialMaskData: null,
@@ -160,7 +166,10 @@ function canvasToBlob(canvas, type = "image/png", quality = 0.94) {
 function initCanvasesForSize(w, h) {
   state.imgW = w;
   state.imgH = h;
-  for (const c of [origCanvas, maskCanvas, strokeCanvas, cutoutCanvas, displayCanvas, origPreviewCanvas]) {
+  for (const c of [
+    origCanvas, maskCanvas, strokeCanvas, cutoutCanvas,
+    selectMaskCanvas, selectOutlineCanvas, displayCanvas, origPreviewCanvas,
+  ]) {
     c.width = w;
     c.height = h;
   }
@@ -307,6 +316,13 @@ function renderComposition(ctx, targetW, targetH, includeStrokes = false, forceO
     );
     ctx.restore();
   }
+  if (includeStrokes && state.hasObjectSelection) {
+    ctx.drawImage(
+      selectOutlineCanvas,
+      lay.srcX, lay.srcY, lay.srcW, lay.srcH,
+      lay.dstX, lay.dstY, lay.dstW, lay.dstH
+    );
+  }
   return lay;
 }
 
@@ -395,6 +411,135 @@ function clearSmartStrokes() {
   state.hasSmartStrokes = false;
   updateMaskButtons();
   renderDisplay();
+}
+
+function clearObjectSelection() {
+  selectMaskCtx.clearRect(0, 0, state.imgW, state.imgH);
+  selectOutlineCtx.clearRect(0, 0, state.imgW, state.imgH);
+  state.hasObjectSelection = false;
+  $("selectActionBar").classList.remove("visible");
+  renderDisplay();
+}
+
+function buildObjectOutlineOverlay() {
+  // Build crisp glowing contour + subtle tint from selectMaskCanvas on a fast <=640px grid
+  const scale = Math.min(1, 640 / Math.max(state.imgW, state.imgH));
+  const sw = Math.max(16, Math.round(state.imgW * scale));
+  const sh = Math.max(16, Math.round(state.imgH * scale));
+
+  const tmp = document.createElement("canvas");
+  tmp.width = sw;
+  tmp.height = sh;
+  const tctx = tmp.getContext("2d", { willReadFrequently: true });
+  tctx.drawImage(selectMaskCanvas, 0, 0, sw, sh);
+  const src = tctx.getImageData(0, 0, sw, sh).data;
+
+  const outImg = tctx.createImageData(sw, sh);
+  const dst = outImg.data;
+  const th = 95;
+
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const idx = (y * sw + x) * 4;
+      const a = src[idx + 3];
+      if (a <= th) continue;
+
+      // Check 2px neighborhood for edge boundary
+      let isEdge = false;
+      for (let dy = -2; dy <= 2 && !isEdge; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= sh) { isEdge = true; break; }
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= sw || src[(ny * sw + nx) * 4 + 3] <= th) {
+            isEdge = true;
+            break;
+          }
+        }
+      }
+
+      if (isEdge) {
+        // Crisp bright cyan/indigo outline
+        dst[idx] = 56;
+        dst[idx + 1] = 189;
+        dst[idx + 2] = 248;
+        dst[idx + 3] = 245;
+      } else {
+        // Subtle interior tint
+        dst[idx] = 99;
+        dst[idx + 1] = 102;
+        dst[idx + 2] = 241;
+        dst[idx + 3] = 56;
+      }
+    }
+  }
+  tctx.putImageData(outImg, 0, 0);
+
+  selectOutlineCtx.clearRect(0, 0, state.imgW, state.imgH);
+  selectOutlineCtx.imageSmoothingEnabled = true;
+  selectOutlineCtx.drawImage(tmp, 0, 0, state.imgW, state.imgH);
+}
+
+async function selectObjectAtNativePoint(nx, ny) {
+  if (!state.sourceBlob || !state.hasCutout || state.isProcessing) return;
+  if (nx < 0 || ny < 0 || nx >= state.imgW || ny >= state.imgH) return;
+
+  state.isProcessing = true;
+  $("processingOverlay").classList.add("visible");
+  $("processingText").textContent = "Detecting object outline...";
+  updateMaskButtons();
+
+  try {
+    const form = new FormData();
+    form.append("image", state.sourceBlob, state.sourceFilename);
+    form.append("x", (nx / state.imgW).toFixed(5));
+    form.append("y", (ny / state.imgH).toFixed(5));
+    form.append("model", $("modelSelect").value);
+
+    const res = await fetch("/api/select-object", { method: "POST", body: form });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "Selection failed" }));
+      throw new Error(err.detail || "Selection failed");
+    }
+
+    const found = res.headers.get("X-Object-Found") === "true";
+    const totalMs = res.headers.get("X-Total-Ms");
+    const maskBlob = await res.blob();
+
+    if (!found) {
+      showToast("No distinct object detected at that point — try clicking the object center", "error");
+      return;
+    }
+
+    const maskImg = await loadBlobAsImage(maskBlob);
+    selectMaskCtx.clearRect(0, 0, state.imgW, state.imgH);
+    selectMaskCtx.drawImage(maskImg, 0, 0, state.imgW, state.imgH);
+    buildObjectOutlineOverlay();
+    state.hasObjectSelection = true;
+
+    $("selectActionLabel").textContent = totalMs ? `Object detected (${totalMs} ms)` : "Object detected";
+    $("selectActionBar").classList.add("visible");
+    renderDisplay();
+  } catch (err) {
+    showToast(err.message || "Object selection failed", "error");
+  } finally {
+    state.isProcessing = false;
+    $("processingOverlay").classList.remove("visible");
+    updateMaskButtons();
+  }
+}
+
+function applyObjectSelection(mode) {
+  if (!state.hasObjectSelection) return;
+  pushUndoSnapshot();
+  maskCtx.save();
+  maskCtx.globalCompositeOperation = mode === "restore" ? "source-over" : "destination-out";
+  maskCtx.drawImage(selectMaskCanvas, 0, 0);
+  maskCtx.restore();
+  state.trimBounds = null;
+  if (state.autoTrim) syncResizeInputsFromBase(true);
+  clearObjectSelection();
+  showToast(mode === "restore" ? "Object restored cleanly!" : "Object erased cleanly!", "success");
 }
 
 function updateMaskButtons() {
@@ -581,6 +726,7 @@ function setBrushMode(mode) {
 function setTool(tool) {
   state.tool = tool;
   $("toolNone").className = "btn btn-xs" + (tool === "none" ? " active-toggle" : "");
+  $("toolSelect").className = "btn btn-xs" + (tool === "select" ? " active-select" : "");
   $("toolErase").className = "btn btn-xs" + (tool === "erase" ? " active-erase" : "");
   $("toolRestore").className = "btn btn-xs" + (tool === "restore" ? " active-restore" : "");
 
@@ -590,18 +736,26 @@ function setTool(tool) {
     updateCompareVisual();
   }
 
-  $("canvasWrap").classList.toggle("brush-active", tool !== "none");
-  if (tool === "none") $("brushCursor").style.display = "none";
+  if (tool !== "select" && state.hasObjectSelection) {
+    clearObjectSelection();
+  }
+
+  const isBrush = tool === "erase" || tool === "restore";
+  $("canvasWrap").classList.toggle("brush-active", isBrush);
+  $("canvasWrap").classList.toggle("select-active", tool === "select");
+  if (!isBrush) $("brushCursor").style.display = "none";
   updateBrushHint();
 }
 
 function updateBrushHint() {
   const hint = $("brushHint");
-  if (state.tool === "none") {
+  if (state.tool === "none" || state.hasObjectSelection) {
     hint.classList.remove("visible");
     return;
   }
-  if (state.brushMode === "smart") {
+  if (state.tool === "select") {
+    hint.textContent = "Click any object (car, person, item) to auto-detect its outline";
+  } else if (state.brushMode === "smart") {
     hint.textContent =
       state.tool === "erase"
         ? "Mark unwanted areas in red, then click AI Re-analyze (Enter)"
@@ -692,7 +846,8 @@ function paintSegment(fromPt, toPt) {
 
 function updateBrushCursorPos(e) {
   const cur = $("brushCursor");
-  if (state.tool === "none" || !state.hasCutout) {
+  const isBrush = state.tool === "erase" || state.tool === "restore";
+  if (!isBrush || !state.hasCutout) {
     cur.style.display = "none";
     return;
   }
@@ -718,10 +873,17 @@ $("canvasWrap").addEventListener("pointerdown", (e) => {
   if (state.tool === "none" || !state.hasCutout || state.isProcessing) return;
   if (e.button !== 0) return;
 
-  e.preventDefault();
-  $("canvasWrap").setPointerCapture(e.pointerId);
   const pt = getCanvasPoint(e);
   if (!pt) return;
+
+  if (state.tool === "select") {
+    e.preventDefault();
+    selectObjectAtNativePoint(pt.x, pt.y);
+    return;
+  }
+
+  e.preventDefault();
+  $("canvasWrap").setPointerCapture(e.pointerId);
 
   if (state.brushMode === "direct") {
     pushUndoSnapshot();
@@ -1282,8 +1444,12 @@ $("btnCompare").addEventListener("click", () => {
 $("modeSmart").addEventListener("click", () => setBrushMode("smart"));
 $("modeDirect").addEventListener("click", () => setBrushMode("direct"));
 $("toolNone").addEventListener("click", () => setTool("none"));
+$("toolSelect").addEventListener("click", () => setTool("select"));
 $("toolErase").addEventListener("click", () => setTool("erase"));
 $("toolRestore").addEventListener("click", () => setTool("restore"));
+$("btnApplySelectRestore").addEventListener("click", () => applyObjectSelection("restore"));
+$("btnApplySelectErase").addEventListener("click", () => applyObjectSelection("erase"));
+$("btnCancelSelect").addEventListener("click", clearObjectSelection);
 
 $("brushSizeSlider").addEventListener("input", (e) => {
   state.brushSize = Number(e.target.value);
@@ -1317,6 +1483,7 @@ window.addEventListener("keydown", (e) => {
   const inInput = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA");
   if (e.key === "Escape") {
     if ($("historyModal").classList.contains("visible")) closeHistoryModal();
+    else if (state.hasObjectSelection) clearObjectSelection();
     else if (state.tool !== "none") setTool("none");
     return;
   }
@@ -1363,6 +1530,7 @@ window.addEventListener("keydown", (e) => {
       return;
     }
     if (state.hasCutout && !$("historyModal").classList.contains("visible")) {
+      if (k === "s") { setTool(state.tool === "select" ? "none" : "select"); return; }
       if (k === "e") { setTool(state.tool === "erase" ? "none" : "erase"); return; }
       if (k === "r") { setTool(state.tool === "restore" ? "none" : "restore"); return; }
       if (k === "[") {

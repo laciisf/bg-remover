@@ -145,6 +145,38 @@ async def refine_bg(
     )
 
 
+@app.post("/api/select-object")
+async def select_object(
+    image: UploadFile = File(...),
+    x: float = Form(...),
+    y: float = Form(...),
+    model: str = Form(DEFAULT_MODEL_ID),
+) -> Response:
+    img_bytes = await image.read()
+    if not img_bytes:
+        raise HTTPException(status_code=400, detail="Empty image")
+    try:
+        png_bytes, meta = await asyncio_to_thread(
+            remover.select_object_at_point, img_bytes, x, y, model
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Object selection failed: {exc}")
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "X-Inference-Ms": str(meta["inference_ms"]),
+            "X-Total-Ms": str(meta["total_ms"]),
+            "X-Provider": str(meta["provider"]),
+            "X-Object-Found": "true" if meta["found"] else "false",
+            "X-BBox": str(meta["bbox"]),
+            "X-Width": str(meta["width"]),
+            "X-Height": str(meta["height"]),
+        },
+    )
+
+
 @app.post("/api/clipboard/paste")
 async def clipboard_paste() -> Response:
     result = await asyncio_to_thread(clipboard_win.get_current_clipboard_image)
