@@ -761,6 +761,8 @@ function setTool(tool) {
   }
 
   const isBrush = tool === "erase" || tool === "restore";
+  const showGhostControls = tool === "restore" || tool === "select";
+  $("ghostOpacityRow").style.display = showGhostControls ? "flex" : "none";
   $("canvasWrap").classList.toggle("brush-active", isBrush);
   $("canvasWrap").classList.toggle("select-active", tool === "select");
   if (!isBrush) $("brushCursor").style.display = "none";
@@ -1479,6 +1481,11 @@ $("brushSizeSlider").addEventListener("input", (e) => {
 $("brushSoftSlider").addEventListener("input", (e) => {
   state.brushSoftness = Number(e.target.value) / 100;
   $("brushSoftVal").textContent = `${e.target.value}%`;
+});
+$("ghostOpacitySlider").addEventListener("input", (e) => {
+  state.ghostOpacity = Number(e.target.value) / 100;
+  $("ghostOpacityVal").textContent = `${e.target.value}%`;
+  renderDisplay();
 });
 
 $("btnSmartRefine").addEventListener("click", runSmartRefine);
