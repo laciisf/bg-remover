@@ -99,19 +99,28 @@
             <span id="metaDims"></span>
           </div>
 
-          <div class="canvas-wrap checker-box" id="canvasWrap">
-            <canvas id="displayCanvas"></canvas>
-            <div class="orig-overlay" id="origOverlay">
-              <canvas id="origPreviewCanvas"></canvas>
-            </div>
-            <div class="compare-line" id="compareLine">
-              <div class="compare-handle">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="m9 18-6-6 6-6"/>
-                  <path d="m15 6 6 6-6 6"/>
-                </svg>
+          <div class="stage-viewport" id="stageViewport">
+            <div class="canvas-wrap checker-box" id="canvasWrap">
+              <canvas id="displayCanvas"></canvas>
+              <div class="orig-overlay" id="origOverlay">
+                <canvas id="origPreviewCanvas"></canvas>
+              </div>
+              <div class="compare-line" id="compareLine">
+                <div class="compare-handle">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m9 18-6-6 6-6"/>
+                    <path d="m15 6 6 6-6 6"/>
+                  </svg>
+                </div>
               </div>
             </div>
+          </div>
+
+          <!-- Floating Zoom & Pan Bar -->
+          <div class="zoom-bar" id="zoomBar">
+            <button class="zoom-btn" id="btnZoomOut" type="button" title="Zoom out (-)">−</button>
+            <button class="zoom-readout" id="btnZoomReset" type="button" title="Reset zoom & pan (0)">100%</button>
+            <button class="zoom-btn" id="btnZoomIn" type="button" title="Zoom in (+)">+</button>
           </div>
 
           <div class="brush-hint-badge" id="brushHint"></div>

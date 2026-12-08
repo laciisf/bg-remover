@@ -75,6 +75,20 @@ const state = {
 
   // Cached layout transform between native cutoutCanvas and displayCanvas
   layout: { srcX: 0, srcY: 0, srcW: 1, srcH: 1, dstX: 0, dstY: 0, dstW: 1, dstH: 1 },
+
+  // Smooth Zoom & Pan state
+  zoom: 1,
+  targetZoom: 1,
+  panX: 0,
+  panY: 0,
+  targetPanX: 0,
+  targetPanY: 0,
+  zoomRaf: null,
+  isPanning: false,
+  panStartX: 0,
+  panStartY: 0,
+  panOriginX: 0,
+  panOriginY: 0,
 };
 
 // ---------------------------------------------------------------------------
@@ -595,6 +609,7 @@ async function processImageBlob(blob, filename = "image.png") {
 
   $("emptyState").style.display = "none";
   $("workspace").classList.add("visible");
+  resetZoomPan(true);
   renderDisplay();
 
   await runRemoval();
@@ -765,6 +780,7 @@ function setTool(tool) {
   $("ghostOpacityRow").style.display = showGhostControls ? "flex" : "none";
   $("canvasWrap").classList.toggle("brush-active", isBrush);
   $("canvasWrap").classList.toggle("select-active", tool === "select");
+  $("stage").classList.toggle("pan-ready", tool === "none" && !state.comparing);
   if (!isBrush) $("brushCursor").style.display = "none";
   updateBrushHint();
   renderDisplay();
@@ -882,12 +898,119 @@ function updateBrushCursorPos(e) {
   cur.style.top = `${e.clientY}px`;
 }
 
+// ---------------------------------------------------------------------------
+// Smooth Cursor-Centered Zoom & Effortless Pan
+// ---------------------------------------------------------------------------
+function applyViewportTransform() {
+  $("stageViewport").style.transform = `translate3d(${state.panX.toFixed(2)}px, ${state.panY.toFixed(2)}px, 0) scale(${state.zoom.toFixed(4)})`;
+  $("btnZoomReset").textContent = `${Math.round(state.zoom * 100)}%`;
+}
+
+function animateZoomPan() {
+  const ease = 0.28;
+  state.zoom += (state.targetZoom - state.zoom) * ease;
+  state.panX += (state.targetPanX - state.panX) * ease;
+  state.panY += (state.targetPanY - state.panY) * ease;
+
+  const done =
+    Math.abs(state.targetZoom - state.zoom) < 0.001 &&
+    Math.abs(state.targetPanX - state.panX) < 0.2 &&
+    Math.abs(state.targetPanY - state.panY) < 0.2;
+
+  if (done) {
+    state.zoom = state.targetZoom;
+    state.panX = state.targetPanX;
+    state.panY = state.targetPanY;
+    applyViewportTransform();
+    state.zoomRaf = null;
+    return;
+  }
+
+  applyViewportTransform();
+  state.zoomRaf = requestAnimationFrame(animateZoomPan);
+}
+
+function scheduleZoomAnim() {
+  if (!state.zoomRaf) state.zoomRaf = requestAnimationFrame(animateZoomPan);
+}
+
+function resetZoomPan(instant = false) {
+  state.targetZoom = 1;
+  state.targetPanX = 0;
+  state.targetPanY = 0;
+  if (instant) {
+    if (state.zoomRaf) { cancelAnimationFrame(state.zoomRaf); state.zoomRaf = null; }
+    state.zoom = 1;
+    state.panX = 0;
+    state.panY = 0;
+    applyViewportTransform();
+  } else {
+    scheduleZoomAnim();
+  }
+}
+
+function zoomTowardPoint(newZoom, clientX = null, clientY = null) {
+  const clamped = Math.max(0.25, Math.min(8, newZoom));
+  const stageRect = $("stage").getBoundingClientRect();
+  const cx = clientX !== null ? clientX - (stageRect.left + stageRect.width / 2) : 0;
+  const cy = clientY !== null ? clientY - (stageRect.top + stageRect.height / 2) : 0;
+
+  const ratio = clamped / state.targetZoom;
+  state.targetPanX = cx - (cx - state.targetPanX) * ratio;
+  state.targetPanY = cy - (cy - state.targetPanY) * ratio;
+  state.targetZoom = clamped;
+
+  // Gently recenter when zooming back down to <= 100%
+  if (clamped <= 1.02) {
+    state.targetPanX *= 0.5;
+    state.targetPanY *= 0.5;
+  }
+  scheduleZoomAnim();
+}
+
+$("stage").addEventListener("wheel", (e) => {
+  if (!state.hasCutout) return;
+  e.preventDefault();
+  const factor = Math.exp(-e.deltaY * 0.0016);
+  zoomTowardPoint(state.targetZoom * factor, e.clientX, e.clientY);
+}, { passive: false });
+
+$("stage").addEventListener("dblclick", (e) => {
+  if (e.target.closest(".zoom-bar") || e.target.closest(".select-action-bar")) return;
+  if (state.tool === "none" && !state.comparing) {
+    resetZoomPan(false);
+  }
+});
+
+$("stage").addEventListener("pointerdown", (e) => {
+  if (!state.hasCutout) return;
+  if (e.target.closest(".zoom-bar") || e.target.closest(".select-action-bar") || e.target.closest(".resize-handle")) return;
+
+  // Pan on: Middle mouse button, Alt + Left drag (any tool), OR Left drag in View mode (when not comparing)
+  const wantPan =
+    e.button === 1 ||
+    (e.button === 0 && e.altKey) ||
+    (e.button === 0 && state.tool === "none" && !state.comparing);
+
+  if (!wantPan) return;
+
+  e.preventDefault();
+  state.isPanning = true;
+  state.panStartX = e.clientX;
+  state.panStartY = e.clientY;
+  state.panOriginX = state.targetPanX;
+  state.panOriginY = state.targetPanY;
+  $("stage").classList.add("panning");
+  $("brushCursor").style.display = "none";
+});
+
 $("canvasWrap").addEventListener("pointerenter", updateBrushCursorPos);
 $("canvasWrap").addEventListener("pointerleave", () => {
   $("brushCursor").style.display = "none";
 });
 
 $("canvasWrap").addEventListener("pointerdown", (e) => {
+  if (e.button === 1 || e.altKey) return; // Handled by stage pan listener
   if (state.comparing) {
     draggingCompare = true;
     setCompareFromEvent(e);
@@ -917,6 +1040,16 @@ $("canvasWrap").addEventListener("pointerdown", (e) => {
 });
 
 window.addEventListener("pointermove", (e) => {
+  if (state.isPanning) {
+    const dx = e.clientX - state.panStartX;
+    const dy = e.clientY - state.panStartY;
+    state.targetPanX = state.panOriginX + dx;
+    state.targetPanY = state.panOriginY + dy;
+    state.panX = state.targetPanX;
+    state.panY = state.targetPanY;
+    applyViewportTransform();
+    return;
+  }
   if (draggingCompare) {
     setCompareFromEvent(e);
     return;
@@ -932,6 +1065,10 @@ window.addEventListener("pointermove", (e) => {
 });
 
 window.addEventListener("pointerup", () => {
+  if (state.isPanning) {
+    state.isPanning = false;
+    $("stage").classList.remove("panning");
+  }
   if (state.isPainting && state.brushMode === "direct") {
     state.trimBounds = null;
   }
@@ -939,6 +1076,10 @@ window.addEventListener("pointerup", () => {
   state.isPainting = false;
   state.lastPt = null;
 });
+
+$("btnZoomIn").addEventListener("click", () => zoomTowardPoint(state.targetZoom * 1.3));
+$("btnZoomOut").addEventListener("click", () => zoomTowardPoint(state.targetZoom / 1.3));
+$("btnZoomReset").addEventListener("click", () => resetZoomPan(false));
 
 // ---------------------------------------------------------------------------
 // Input Methods: Browse, Paste, Drag & Drop, Recent Clipboard
@@ -1561,6 +1702,9 @@ window.addEventListener("keydown", (e) => {
       if (k === "s") { setTool(state.tool === "select" ? "none" : "select"); return; }
       if (k === "e") { setTool(state.tool === "erase" ? "none" : "erase"); return; }
       if (k === "r") { setTool(state.tool === "restore" ? "none" : "restore"); return; }
+      if (e.key === "+" || e.key === "=") { zoomTowardPoint(state.targetZoom * 1.25); return; }
+      if (e.key === "-") { zoomTowardPoint(state.targetZoom / 1.25); return; }
+      if (e.key === "0") { resetZoomPan(false); return; }
       if (k === "[") {
         state.brushSize = Math.max(4, state.brushSize - 8);
         $("brushSizeSlider").value = state.brushSize;

@@ -376,13 +376,56 @@ kbd {
   background-color: #13161f;
 }
 
+.stage-viewport {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.stage.pan-ready { cursor: grab; }
+.stage.panning, .stage.panning * { cursor: grabbing !important; }
+
+.zoom-bar {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(11, 13, 18, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(10px);
+  z-index: 10;
+}
+
+.zoom-btn, .zoom-readout {
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.zoom-btn { width: 26px; font-size: 15px; line-height: 1; }
+.zoom-readout { padding: 0 8px; min-width: 48px; color: var(--text-dim); }
+.zoom-btn:hover, .zoom-readout:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+
 .canvas-wrap {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  max-width: calc(100% - 32px);
-  max-height: calc(100% - 32px);
+  max-width: calc(100% - 48px);
+  max-height: calc(100% - 48px);
   border-radius: 8px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
   overflow: hidden;
