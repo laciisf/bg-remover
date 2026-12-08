@@ -598,6 +598,146 @@ class BackgroundRemover:
         }
         return buf.getvalue(), meta
 
+    @staticmethod
+    def _keep_intersecting_components(fg_mask: np.ndarray, seed_mask: np.ndarray) -> np.ndarray:
+        """
+        Keep only connected foreground components of `fg_mask` (bool HxW) that intersect `seed_mask`.
+        Runs fast on a downscaled working grid via vectorized 8-neighbor flood fill (~2ms).
+        """
+        h, w = fg_mask.shape
+        scale = min(1.0, 288.0 / max(h, w))
+        sh, sw = max(16, int(round(h * scale))), max(16, int(round(w * scale)))
+
+        if scale < 0.99:
+            fg_s = (
+                np.asarray(
+                    Image.fromarray((fg_mask.astype(np.uint8) * 255), mode="L").resize(
+                        (sw, sh), Image.Resampling.NEAREST
+                    )
+                )
+                > 127
+            )
+            sd_s = (
+                np.asarray(
+                    Image.fromarray((seed_mask.astype(np.uint8) * 255), mode="L").resize(
+                        (sw, sh), Image.Resampling.BILINEAR
+                    )
+                )
+                > 25
+            )
+        else:
+            fg_s = fg_mask.astype(bool)
+            sd_s = seed_mask.astype(bool)
+
+        cur = fg_s & sd_s
+        if not np.any(cur):
+            return np.zeros((h, w), dtype=bool)
+
+        # Vectorized 8-neighbor conditional dilation until convergence
+        max_steps = sw + sh
+        for _ in range(max_steps):
+            dil = cur.copy()
+            dil[1:, :] |= cur[:-1, :]
+            dil[:-1, :] |= cur[1:, :]
+            dil[:, 1:] |= cur[:, :-1]
+            dil[:, :-1] |= cur[:, 1:]
+            dil[1:, 1:] |= cur[:-1, :-1]
+            dil[1:, :-1] |= cur[:-1, 1:]
+            dil[:-1, 1:] |= cur[1:, :-1]
+            dil[:-1, :-1] |= cur[1:, 1:]
+            nxt = dil & fg_s
+            if np.array_equal(nxt, cur):
+                break
+            cur = nxt
+
+        if scale < 0.99:
+            up = (
+                np.asarray(
+                    Image.fromarray((cur.astype(np.uint8) * 255), mode="L").resize(
+                        (w, h), Image.Resampling.BILINEAR
+                    )
+                )
+                > 127
+            )
+            return up
+        return cur
+
+    def _segment_marked_object(
+        self,
+        img_rgb: Image.Image,
+        seed_mask: np.ndarray,
+        model_id: str = DEFAULT_MODEL_ID,
+    ) -> tuple[np.ndarray, bool, float, ModelSpec, str]:
+        """
+        Re-analyze the marked region using focused AI segmentation + connected-component filtering.
+        Given user brush strokes over an object (e.g., a car), crops with generous context,
+        runs the ONNX model, expands the crop if the object touches crop borders, and returns
+        ONLY the crisp AI mask of the object(s) touched by the user's strokes (no random blurry bleed).
+        """
+        from PIL import ImageFilter
+
+        orig_w, orig_h = img_rgb.size
+        ys, xs = np.where(seed_mask > 0.15)
+        _, spec, provider = self.ensure_loaded(model_id)
+        if ys.size == 0:
+            return np.zeros((orig_h, orig_w), dtype=np.float32), False, 0.0, spec, provider
+
+        sx0, sy0, sx1, sy1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        bw, bh = sx1 - sx0, sy1 - sy0
+        total_inf_ms = 0.0
+
+        # Try focused crop first; expand once if the segmented object hits a non-image crop border
+        pad_factors = (0.85, 1.8)
+        best_obj = np.zeros((orig_h, orig_w), dtype=np.float32)
+        found = False
+
+        for attempt, pf in enumerate(pad_factors):
+            min_pad = max(96, int(min(orig_w, orig_h) * (0.16 if attempt == 0 else 0.34)))
+            pad_x = max(min_pad, int(bw * pf))
+            pad_y = max(min_pad, int(bh * pf))
+            x0 = max(0, sx0 - pad_x)
+            y0 = max(0, sy0 - pad_y)
+            x1 = min(orig_w, sx1 + pad_x)
+            y1 = min(orig_h, sy1 + pad_y)
+
+            crop_rgb = img_rgb.crop((x0, y0, x1, y1))
+            crop_mask_img, spec, provider, inf_ms = self._infer_mask(crop_rgb, model_id=model_id)
+            total_inf_ms += inf_ms
+            crop_alpha = np.asarray(crop_mask_img, dtype=np.float32) / 255.0
+
+            crop_seed = seed_mask[y0:y1, x0:x1] > 0.15
+            crop_fg = crop_alpha > 0.28
+            comp = self._keep_intersecting_components(crop_fg, crop_seed)
+
+            overlap_ratio = float(np.sum(comp & crop_seed)) / max(1.0, float(np.sum(crop_seed)))
+            if np.any(comp) and overlap_ratio >= 0.08:
+                # Softly expand selected component by ~5px so we preserve the AI's exact anti-aliased edge
+                comp_img = Image.fromarray((comp.astype(np.uint8) * 255), mode="L")
+                comp_gate = np.asarray(
+                    comp_img.filter(ImageFilter.MaxFilter(size=7)).filter(ImageFilter.GaussianBlur(radius=2.5)),
+                    dtype=np.float32,
+                ) / 255.0
+                obj_crop = crop_alpha * np.clip(comp_gate * 1.4, 0.0, 1.0)
+
+                best_obj = np.zeros((orig_h, orig_w), dtype=np.float32)
+                best_obj[y0:y1, x0:x1] = obj_crop
+                found = True
+
+                # Check whether the detected object got clipped by an interior crop edge
+                clipped = (
+                    (x0 > 0 and bool(np.any(comp[:, :2])))
+                    or (x1 < orig_w and bool(np.any(comp[:, -2:])))
+                    or (y0 > 0 and bool(np.any(comp[:2, :])))
+                    or (y1 < orig_h and bool(np.any(comp[-2:, :])))
+                )
+                if not clipped or (x0 == 0 and y0 == 0 and x1 == orig_w and y1 == orig_h):
+                    break
+            else:
+                if x0 == 0 and y0 == 0 and x1 == orig_w and y1 == orig_h:
+                    break
+
+        return best_obj, found, total_inf_ms, spec, provider
+
     def refine_background(
         self,
         image_bytes: bytes,
@@ -606,11 +746,11 @@ class BackgroundRemover:
         model_id: str = DEFAULT_MODEL_ID,
     ) -> tuple[bytes, dict[str, object]]:
         """
-        Smart AI + edge-aware mask refinement guided by user strokes.
-        - Red strokes in `strokes_bytes` mark unwanted areas to erase.
-        - Green strokes in `strokes_bytes` mark areas to restore/keep.
-        Re-evaluates the image with the ONNX model taking user markings into account,
-        and propagates markings cleanly to natural object boundaries.
+        Object-aware AI mask refinement guided by user strokes.
+        - Red strokes in `strokes_bytes` mark unwanted areas/objects to erase.
+        - Green strokes in `strokes_bytes` mark missed areas/objects to restore.
+        Re-analyzes the marked regions with focused AI segmentation + connected-component
+        filtering so only the actual marked object is restored/erased with crisp RGB-guided edges.
         """
         from PIL import ImageFilter
 
@@ -642,11 +782,9 @@ class BackgroundRemover:
         has_erase = bool(np.any(erase_raw > 0.15))
         has_keep = bool(np.any(keep_raw > 0.15))
 
-        # Work on a fast <=288px grid for edge-aware geodesic propagation (~15ms)
         scale = min(1.0, 288.0 / max(orig_w, orig_h))
         sw = max(32, int(round(orig_w * scale)))
         sh = max(32, int(round(orig_h * scale)))
-
         rgb_small = np.asarray(img_rgb.resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32)
 
         def _resize_f32(arr: np.ndarray, size: tuple[int, int]) -> np.ndarray:
@@ -654,37 +792,34 @@ class BackgroundRemover:
             im = im.resize(size, Image.Resampling.BILINEAR)
             return np.asarray(im, dtype=np.float32) / 255.0
 
-        erase_prop = np.zeros((orig_h, orig_w), dtype=np.float32)
-        keep_prop = np.zeros((orig_h, orig_w), dtype=np.float32)
-
-        if has_erase:
-            e_small = _resize_f32(erase_raw, (sw, sh))
-            ep_small = self._edge_aware_propagate(rgb_small, e_small, iterations=96, sigma_color=20.0)
-            erase_prop = _resize_f32(ep_small, (orig_w, orig_h))
-
-        if has_keep:
-            k_small = _resize_f32(keep_raw, (sw, sh))
-            kp_small = self._edge_aware_propagate(rgb_small, k_small, iterations=96, sigma_color=20.0)
-            keep_prop = _resize_f32(kp_small, (orig_w, orig_h))
-
         refined = base_alpha.copy()
         total_inf_ms = 0.0
         _, spec, provider = self.ensure_loaded(model_id)
 
-        # Stage B1: If user marked areas to ERASE, neutralize those areas into estimated
-        # background color and let the AI re-evaluate the entire image!
+        # Stage 1: ERASE — isolate the marked object with focused AI + edge propagation,
+        # neutralize it into background color, and let AI re-evaluate surrounding shadows/edges.
         if has_erase:
+            erase_obj, found_e, inf_e, spec, provider = self._segment_marked_object(
+                img_rgb, erase_raw, model_id=model_id
+            )
+            total_inf_ms += inf_e
+
+            e_small = _resize_f32(erase_raw, (sw, sh))
+            ep_small = self._edge_aware_propagate(rgb_small, e_small, iterations=96, sigma_color=20.0)
+            erase_prop = _resize_f32(ep_small, (orig_w, orig_h))
+
+            # Combine AI-isolated object mask (if found) with edge-aware propagation
+            erase_region = np.maximum(erase_obj, erase_prop) if found_e else erase_prop
+
             rgb_arr = np.asarray(img_rgb, dtype=np.float32)
             bg_pixels = rgb_arr[base_alpha < 0.08]
             if bg_pixels.shape[0] > 50:
                 bg_fill = np.median(bg_pixels[:: max(1, bg_pixels.shape[0] // 2000)], axis=0)
             else:
-                # Fallback to border median color
                 border = np.concatenate([rgb_arr[0, :], rgb_arr[-1, :], rgb_arr[:, 0], rgb_arr[:, -1]], axis=0)
                 bg_fill = np.median(border, axis=0)
 
-            # Soft blend erased area into background color for clean AI re-evaluation
-            neutral_mask = np.clip(np.maximum(erase_prop, erase_raw), 0.0, 1.0)
+            neutral_mask = np.clip(np.maximum(erase_region, erase_raw), 0.0, 1.0)
             nm_img = Image.fromarray((neutral_mask * 255.0).astype(np.uint8), mode="L").filter(
                 ImageFilter.GaussianBlur(radius=max(1.5, min(orig_w, orig_h) * 0.004))
             )
@@ -697,63 +832,40 @@ class BackgroundRemover:
             total_inf_ms += inf_ms
             repass_alpha = np.asarray(repass_mask_img, dtype=np.float32) / 255.0
 
-            # Fast influence zone dilation via downscaled blur (<2ms instead of huge MaxFilter)
             zone_small = Image.fromarray((neutral_mask * 255.0).astype(np.uint8), mode="L").resize(
                 (sw, sh), Image.Resampling.BILINEAR
-            ).filter(ImageFilter.MaxFilter(size=9)).filter(ImageFilter.GaussianBlur(radius=6.0))
+            ).filter(ImageFilter.MaxFilter(size=9)).filter(ImageFilter.GaussianBlur(radius=5.0))
             zone = np.asarray(zone_small.resize((orig_w, orig_h), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
             zone = np.clip(zone * 1.5, 0.0, 1.0)
 
-            # Inside influence zone, adopt AI re-pass removal (minimum keeps untouched cuts clean)
             ai_erased = np.minimum(refined, repass_alpha)
             refined = refined * (1.0 - zone) + ai_erased * zone
-            # Also apply edge-aware propagated erase cleanly
-            refined = refined * (1.0 - erase_prop)
+            refined = refined * (1.0 - erase_region)
+            # Ensure literal red stroke stays erased
+            refined = np.minimum(refined, 1.0 - erase_raw)
 
-        # Stage B2: If user marked areas to KEEP/RESTORE, boost via edge-aware propagation
-        # plus a focused AI crop pass around the restored region for sharp natural edges!
+        # Stage 2: RESTORE — re-analyze the marked region with focused AI segmentation so ONLY
+        # the actual object (e.g., a car) is restored cleanly, NEVER a blurry random brush blob!
         if has_keep:
-            ys, xs = np.where(keep_raw > 0.15)
-            if ys.size > 0:
-                pad = max(48, int(max(orig_w, orig_h) * 0.12))
-                x0 = max(0, int(xs.min()) - pad)
-                y0 = max(0, int(ys.min()) - pad)
-                x1 = min(orig_w, int(xs.max()) + pad)
-                y1 = min(orig_h, int(ys.max()) + pad)
-                if (x1 - x0) >= 64 and (y1 - y0) >= 64:
-                    crop_rgb = img_rgb.crop((x0, y0, x1, y1))
-                    crop_mask_img, spec, provider, inf_ms = self._infer_mask(crop_rgb, model_id=model_id)
-                    total_inf_ms += inf_ms
-                    crop_alpha = np.asarray(crop_mask_img, dtype=np.float32) / 255.0
-                    k_zone = Image.fromarray((keep_prop[y0:y1, x0:x1] * 255.0).astype(np.uint8), mode="L").filter(
-                        ImageFilter.GaussianBlur(radius=3.0)
-                    )
-                    kz = np.asarray(k_zone, dtype=np.float32) / 255.0
-                    # Combine focused AI crop mask with edge-aware keep propagation
-                    boost = np.maximum(keep_prop[y0:y1, x0:x1], crop_alpha * kz)
-                    refined[y0:y1, x0:x1] = np.maximum(refined[y0:y1, x0:x1], boost)
-            refined = np.maximum(refined, keep_prop)
+            keep_obj, found_k, inf_k, spec, provider = self._segment_marked_object(
+                img_rgb, keep_raw, model_id=model_id
+            )
+            total_inf_ms += inf_k
 
-        # Stage C: Enforce direct user strokes with smooth 1.5px anti-aliased edge
-        if has_erase:
-            e_soft = np.asarray(
-                Image.fromarray((erase_raw * 255.0).astype(np.uint8), mode="L").filter(
-                    ImageFilter.GaussianBlur(radius=1.2)
-                ),
-                dtype=np.float32,
-            ) / 255.0
-            refined = np.minimum(refined, 1.0 - np.maximum(erase_raw, e_soft * 0.9))
+            if found_k:
+                # Use the crisp AI-segmented object mask directly — do NOT stamp blurry brush strokes
+                # onto surrounding background pixels!
+                refined = np.maximum(refined, keep_obj)
+            else:
+                # Fallback when AI finds no standalone salient object (e.g. small detail/text):
+                # use crisp edge-aware color propagation instead of a raw blurry brush stamp
+                k_small = _resize_f32(keep_raw, (sw, sh))
+                kp_small = self._edge_aware_propagate(rgb_small, k_small, iterations=84, sigma_color=18.0)
+                keep_prop = _resize_f32(kp_small, (orig_w, orig_h))
+                refined = np.maximum(refined, keep_prop)
 
-        if has_keep:
-            k_soft = np.asarray(
-                Image.fromarray((keep_raw * 255.0).astype(np.uint8), mode="L").filter(
-                    ImageFilter.GaussianBlur(radius=1.2)
-                ),
-                dtype=np.float32,
-            ) / 255.0
-            refined = np.maximum(refined, np.maximum(keep_raw, k_soft * 0.9))
-
-        refined = self._refine_alpha_edges(img_rgb, refined, radius=8, eps=2e-4, sharpen=0.35)
+        # Final RGB-guided edge snapping to eliminate halos or soft artifacts around restored objects
+        refined = self._refine_alpha_edges(img_rgb, refined, radius=10, eps=1.5e-4, sharpen=0.35)
         final_mask = Image.fromarray((np.clip(refined, 0.0, 1.0) * 255.0).round().astype(np.uint8), mode="L")
         out_rgba = img_rgb.convert("RGBA")
         out_rgba.putalpha(final_mask)
