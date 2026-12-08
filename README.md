@@ -103,6 +103,13 @@ To use **View Recent Clipboard**, make sure Windows Clipboard History is enabled
 
 ---
 
+## Contributors
+
+- [@laciisf](https://github.com/laciisf)
+- [@PexoHUN](https://github.com/PexoHUN)
+
+---
+
 ## License
 
 [MIT](LICENSE)
